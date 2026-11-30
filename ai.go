@@ -14,7 +14,7 @@ import (
 )
 
 type aiContext struct {
-	Mode       string           `json:"mode"` // "new" | "update"
+	Mode       string           `json:"mode"` // "new"(여러 문서: 기존 계약 갱신 + 새 계약) | "update"(지금 계약 하나 갱신)
 	Today      string           `json:"today"`
 	Schools    []string         `json:"schools"`
 	Categories []string         `json:"categories"`
@@ -22,6 +22,7 @@ type aiContext struct {
 	Parents    []map[string]any `json:"parents"`
 	Examples   []map[string]any `json:"examples"`
 	Current    map[string]any   `json:"current"`
+	Contracts  []map[string]any `json:"contracts"` // 대장의 계약 목록(문서가 어느 계약 것인지 맞추는 용도)
 }
 
 const maxDocBytes = 30 << 20
@@ -116,8 +117,8 @@ func handleAIExtract(w http.ResponseWriter, r *http.Request) {
 	req := map[string]any{
 		"model":       s.Model,
 		"max_tokens":  16000,
-		"system":      systemPrompt(ctx) + "\n\n반드시 fill_contract 도구를 한 번 호출해 결과를 반환합니다. 도구 호출 외의 설명은 쓰지 않습니다.",
-		"tools":       []any{contractTool(ctx)},
+		"system":      systemPrompt(ctx) + "\n\n반드시 " + toolOf(ctx)["name"].(string) + " 도구를 한 번 호출해 결과를 반환합니다. 도구 호출 외의 설명은 쓰지 않습니다.",
+		"tools":       []any{toolOf(ctx)},
 		"tool_choice": map[string]any{"type": "auto"},
 		"messages":    []any{map[string]any{"role": "user", "content": blocks}},
 	}
@@ -154,7 +155,7 @@ func handleAIExtract(w http.ResponseWriter, r *http.Request) {
 	}
 	json.Unmarshal(rb, &out)
 	for _, c := range out.Content {
-		if c.Type == "tool_use" && c.Name == "fill_contract" {
+		if c.Type == "tool_use" && c.Name == toolOf(ctx)["name"] {
 			writeJSON(w, map[string]any{"fields": c.Input, "notes": notes, "usage": out.Usage})
 			return
 		}
@@ -202,7 +203,7 @@ func apiErr(code int, b []byte) string {
 func systemPrompt(ctx aiContext) string {
 	ex, _ := json.MarshalIndent(ctx.Examples, "", " ")
 	return `당신은 서울특별시서부교육지원청 학교시설지원과 담당자의 계약 대장 입력을 돕습니다.
-첨부된 계약서·계약 관련 문서(나라장터 계약정보, 착공계, 변경계약서, 납품요구서 등)를 읽고 계약 대장 한 건의 입력값을 fill_contract 도구로 반환합니다.
+첨부된 계약서·계약 관련 문서(나라장터 계약정보, 착공계, 변경계약서, 납품요구서 등)를 읽고 계약 대장 입력값을 도구로 반환합니다.
 
 원칙
 - 문서에 있는 내용만 옮깁니다. 추측으로 채우지 말고, 문서에 없으면 빈 문자열(금액은 0)로 둡니다.
@@ -224,7 +225,62 @@ func instruction(ctx aiContext) string {
 		cur, _ := json.MarshalIndent(ctx.Current, "", " ")
 		return "아래는 대장에 이미 있는 계약입니다. 첨부 문서(변경계약서 등)를 반영한 최신 값으로 모든 칸을 다시 채워 주세요. 바뀌지 않은 칸은 기존 값을 그대로 둡니다. 변경 계약이면 특이사항 끝에 \"[변경 YYYY.MM.DD] 이전 → 이후 (증감) · 사유\" 한 줄을 덧붙입니다.\n오늘: " + ctx.Today + "\n기존 값:\n" + string(cur)
 	}
-	return "첨부 문서로 새 계약 한 건의 입력값을 채워 주세요. 오늘: " + ctx.Today
+	list, _ := json.Marshal(ctx.Contracts)
+	return `첨부 문서들을 계약별로 나눠 fill_contracts로 반환해 주세요.
+- 문서가 아래 대장에 이미 있는 계약의 문서(변경계약서·변경 계약정보 등)면 updates에 넣습니다. 계약번호(앞부분이 같고 끝 -00·-01 같은 변경 회차만 다를 수 있음)·계약명·학교·계약자로 맞추고, 장기계속계약은 총괄과 각 차수를 구분해 문서가 가리키는 그 계약 id를 고릅니다.
+- updates에는 문서로 바뀐 칸만 넣고 바뀌지 않은 칸은 넣지 않습니다. 특이사항(note)은 넣지 말고 changeNote에 "[변경 YYYY.MM.DD] 이전 → 이후 (증감) · 사유" 한 줄로 적습니다.
+- 대장에 없는 새 계약이면 contracts에 모든 칸을 채워 넣습니다.
+- 한 계약의 문서가 여러 개면 한 항목으로 묶고, 각 항목의 files에 근거 파일 이름을 [첨부 파일: …] 표기 그대로 적습니다.
+- 어느 계약인지 확실하지 않으면 그 항목의 review에 적습니다.
+오늘: ` + ctx.Today + "\n대장 계약 목록:\n" + string(list)
+}
+
+func toolOf(ctx aiContext) map[string]any {
+	if ctx.Mode == "update" {
+		return contractTool(ctx)
+	}
+	return contractsTool(ctx)
+}
+
+// 여러 문서: 기존 계약 갱신(updates) + 새 계약(contracts)
+func contractsTool(ctx aiContext) map[string]any {
+	one := contractTool(ctx)["input_schema"].(map[string]any)
+	props := one["properties"].(map[string]any)
+	files := map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "이 항목의 근거 첨부 파일 이름"}
+	ids := []string{}
+	for _, c := range ctx.Contracts {
+		if id, ok := c["id"].(string); ok {
+			ids = append(ids, id)
+		}
+	}
+	up := map[string]any{"id": map[string]any{"type": "string", "description": "대장 계약 id"}, "files": files,
+		"changeNote": map[string]any{"type": "string", "description": "특이사항 끝에 덧붙일 변경 한 줄(없으면 빈 문자열)"}}
+	if len(ids) > 0 {
+		up["id"].(map[string]any)["enum"] = ids
+	}
+	for k, v := range props {
+		if k != "note" {
+			up[k] = v
+		}
+	}
+	nw := map[string]any{"files": files}
+	for k, v := range props {
+		nw[k] = v
+	}
+	return map[string]any{
+		"name":        "fill_contracts",
+		"description": "첨부 문서를 계약별로 나눈 결과",
+		"input_schema": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"updates": map[string]any{"type": "array", "description": "대장에 이미 있는 계약의 바뀐 칸",
+					"items": map[string]any{"type": "object", "properties": up, "required": []string{"id", "files", "changeNote", "review"}}},
+				"contracts": map[string]any{"type": "array", "description": "대장에 없는 새 계약",
+					"items": map[string]any{"type": "object", "properties": nw, "required": append([]string{"files"}, one["required"].([]string)...)}},
+			},
+			"required": []string{"updates", "contracts"},
+		},
+	}
 }
 
 func contractTool(ctx aiContext) map[string]any {

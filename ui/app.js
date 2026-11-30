@@ -1156,7 +1156,9 @@ function aiContext(mode, cur) {
     pick((x) => x.category === '폐기물' && x.contractor),
   ].filter(Boolean).map(strip);
   const parents = data.items.filter((x) => x.phase === '총괄' && isTop(x)).map((x) => ({ id: x.id, title: x.title, school: x.school, name: x.name }));
-  return { mode, today: todayStr(), schools: data.options.schools, categories: data.options.categories, phases: data.options.phases, parents, examples: ex, current: cur ? strip(cur) : null };
+  // 여러 문서를 넣으면 Claude가 문서마다 대장의 어느 계약 것인지 맞춘다
+  const contracts = mode === 'update' ? [] : data.items.map((x) => ({ id: x.id, title: x.title, school: x.school, category: x.category, phase: x.phase, parentId: x.parentId || '', status: x.status, name: x.name, no: x.no, contractor: (x.contractor || '').split('\n')[0], amount: x.amount, contractDate: x.contractDate, startDate: x.startDate, endDate: x.endDate }));
+  return { mode, today: todayStr(), schools: data.options.schools, categories: data.options.categories, phases: data.options.phases, parents, examples: ex, current: cur ? strip(cur) : null, contracts };
 }
 function openAIModal(mode, files) {
   if (!cfg.hasAnthropicKey) {
@@ -1170,7 +1172,7 @@ function openAIModal(mode, files) {
   aiFiles = files ? [...files] : [];
   modal(`<div class="m-head"><h2 id="modalTitle">${mode === 'update' ? '문서로 계약 갱신' : '문서로 새 계약 추가'}</h2><button type="button" class="icon-btn" data-m="cancel" aria-label="닫기">${ICON.x}</button></div>
     <div class="m-body" id="aiBody">
-      ${cur ? `<p class="muted">'${esc(cur.title)}'에 변경계약서 등 새 문서 내용을 반영합니다. 바뀐 칸만 골라 적용할 수 있습니다.</p>` : '<p class="muted">계약서, 나라장터 계약정보, 착공계, 납품요구서 등을 넣으면 Claude가 읽고 입력칸을 채웁니다. 여러 파일을 함께 넣어도 됩니다.</p>'}
+      ${cur ? `<p class="muted">'${esc(cur.title)}'에 변경계약서 등 새 문서 내용을 반영합니다. 바뀐 칸만 골라 적용할 수 있습니다.</p>` : '<p class="muted">계약서, 나라장터 계약정보, 착공계, 납품요구서 등을 넣으면 Claude가 읽고 입력칸을 채웁니다. 여러 파일을 함께 넣어도 됩니다. 이미 대장에 있는 계약의 변경계약서는 그 계약을 찾아 바뀐 칸만 보여 줍니다.</p>'}
       <label class="drop" id="drop">
         <input type="file" id="aiInput" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.hwp,.hwpx,.docx,.txt" class="sr">
         <svg aria-hidden="true" viewBox="0 0 24 24" style="width:28px;height:28px"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M12 18v-6M9 15l3-3 3 3"/></svg>
@@ -1215,45 +1217,112 @@ async function runAI(mode, cur) {
     modalHandlers.ok = () => openAIModal(mode, aiFiles);
     return;
   }
-  const f = res.fields || {};
-  f.amount = Number(f.amount) || 0;
-  f.parentId = f.parentId && byId.has(f.parentId) ? f.parentId : null;
-  const review = [...(f.review || []), ...(res.notes || [])];
-  delete f.review;
+  const notes = res.notes || [];
   const files = aiFiles.slice(); // 확인하면 계약 문서로 보관
-  if (mode === 'update' && cur) return showDiff(cur, f, review, files);
-  closeModal();
+  if (mode === 'update' && cur) {
+    const f = normAI(res.fields || {});
+    const review = [...(f.review || []), ...notes];
+    delete f.review;
+    return showDiff(cur, f, review, files);
+  }
+  const out = res.fields || {};
+  const ups = (out.updates || []).filter((u) => byId.has(u.id));
+  const news = out.contracts || (out.updates ? [] : [out]); // 예전 형식(한 건)도 받아 준다
+  const single = ups.length + news.length <= 1;
+  const pick = (names) => (single ? files : files.filter((fl) => (names || []).includes(fl.name)));
+  const used = new Set([...ups, ...news].flatMap((g) => pick(g.files).map((fl) => fl.name)));
+  const left = files.filter((fl) => !used.has(fl.name)).map((fl) => `${fl.name}: 어느 계약 문서인지 찾지 못해 보관하지 않았습니다`);
+  if (!ups.length && news.length <= 1) { closeModal(); addFromAI(news[0] || {}, [...notes, ...left], pick((news[0] || {}).files)); return; }
+  showBatch(ups.map((u) => ({ cur: byId.get(u.id), f: updFields(byId.get(u.id), u), review: u.review || [], files: pick(u.files) })),
+    news.map((n) => ({ f: n, files: pick(n.files) })), [...notes, ...left]);
+}
+function normAI(f) {
+  if ('amount' in f) f.amount = Number(f.amount) || 0;
+  if ('parentId' in f) f.parentId = f.parentId && byId.has(f.parentId) ? f.parentId : null;
+  return f;
+}
+// 기존 계약 갱신: Claude가 준 칸 중 값이 있는 것만, 특이사항은 기존 끝에 변경 한 줄 덧붙임
+function updFields(cur, u) {
+  const f = {};
+  for (const k of Object.keys(FIELD_LABEL)) {
+    const v = u[k];
+    if (k === 'note' || v === undefined || v === null || v === '' || (k === 'amount' && !Number(v))) continue;
+    f[k] = v;
+  }
+  normAI(f);
+  const cn = (u.changeNote || '').trim();
+  if (cn && !(cur.note || '').includes(cn)) f.note = [(cur.note || '').trim(), cn].filter(Boolean).join('\n');
+  return f;
+}
+function addFromAI(f, review, files) {
+  f = normAI({ amount: 0, parentId: '', ...f });
+  review = [...(f.review || []), ...review];
+  delete f.review; delete f.files;
   const item = blank({ ...f, bizno: deriveBizno(f.contractor), _biznoAuto: true, _ai: { review, at: new Date().toISOString() } });
   if (item.parentId) ui.expanded.add(item.parentId);
   if (files.length) pendingDocs.set(item.id, files);
   addItem(item);
   toast('Claude가 입력칸을 채웠습니다 — 내용 확인 후 "확인 완료"를 눌러 주세요');
 }
+const diffKeys = (cur, f) => Object.keys(FIELD_LABEL).filter((k) => f[k] !== undefined && String(f[k] ?? '') !== String(cur[k] ?? ''));
+function diffRows(cur, f, keys, pre) {
+  const show = (k, v) => k === 'amount' ? fmt(v) : k === 'parentId' ? esc(byId.get(v)?.title || '없음') : esc(v || '—');
+  return `<div class="diff">${keys.map((k) => `<label class="drow"><input type="checkbox" data-dk="${pre}${k}" checked><span class="dk">${FIELD_LABEL[k]}</span><span class="dv"><del>${show(k, cur[k])}</del><ins>${show(k, f[k])}</ins></span></label>`).join('')}</div>`;
+}
+// 고른 칸을 계약에 반영하고 이력·문서 보관까지(화면 갱신·저장은 부르는 쪽)
+function applyDiff(cur, f, sel, files, keepDocs) {
+  const changes = sel.map((k) => ({ k, from: cur[k], to: f[k] }));
+  for (const k of sel) cur[k] = f[k];
+  if (sel.includes('contractor')) { cur.bizno = deriveBizno(cur.contractor); cur._biznoAuto = true; } // 계약자가 바뀌면 비즈노넷 표기도 새 계약자 기준으로
+  addHistory(cur, '문서로 갱신', changes, keepDocs ? files.map((fl) => fl.name) : []);
+  if (sel.length) touch(cur);
+  if (keepDocs) {
+    const labels = sel.map((k) => (FIELD_LABEL[k] || k).replace(/\(원\)$/, ''));
+    uploadDocs(cur, files, `${todayStr()} ${labels.length ? '변경 - ' + (labels.length > 4 ? labels.slice(0, 4).join('·') + ' 외 ' + (labels.length - 4) : labels.join('·')) : '자료 추가'}`);
+  }
+}
+// 여러 문서: 기존 계약별 바뀐 칸 + 새 계약을 한 화면에서 골라 적용
+function showBatch(ups, news, notes) {
+  ups.forEach((u) => { u.keys = diffKeys(u.cur, u.f); });
+  const fl = (files) => (files.length ? `<div class="muted bfiles">${files.map((x) => esc(x.name)).join(' · ')}</div>` : '');
+  const rv = (r) => (r && r.length ? `<ul class="brev">${r.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : '');
+  modal(`<div class="m-head"><h2 id="modalTitle">문서 반영 확인</h2><button type="button" class="icon-btn" data-m="cancel" aria-label="닫기">${ICON.x}</button></div>
+    <div class="m-body">
+      <p class="muted" style="margin:0">기존 계약 ${ups.length}건 갱신 · 새 계약 ${news.length}건 추가 — 적용할 칸만 체크해 두세요.</p>
+      ${notes.length ? `<div class="ai-banner"><strong>확인할 점</strong>${rv(notes)}</div>` : ''}
+      ${ups.map((u, i) => `<section class="bgrp"><div class="bhead"><b>${esc(u.cur.title || u.cur.name)}</b><span class="h-src">기존 계약 갱신</span></div>${fl(u.files)}${rv(u.review)}${u.keys.length ? diffRows(u.cur, u.f, u.keys, i + ':') : '<p class="muted" style="margin:0">대장과 같아 바꿀 칸이 없습니다</p>'}${u.files.length ? `<label class="check bdocs"><input type="checkbox" data-bdocs="${i}" checked>넣은 문서 ${u.files.length}개를 이 계약 문서에 보관</label>` : ''}</section>`).join('')}
+      ${news.map((n, i) => `<section class="bgrp"><label class="bhead"><input type="checkbox" data-bnew="${i}" checked><b>${esc(n.f.title || n.f.name || '새 계약')}</b><span class="h-src">새 계약 추가</span></label><div class="muted">${esc(n.f.name || '')}${Number(n.f.amount) ? ' · ' + fmt(n.f.amount) + '원' : ''}</div>${fl(n.files)}${rv(n.f.review)}</section>`).join('')}
+    </div>
+    <div class="m-foot"><button type="button" class="btn" data-m="cancel">닫기</button><button type="button" class="btn primary" data-m="ok">선택한 내용 적용</button></div>`,
+  { ok: () => {
+    const sel = $$('[data-dk]').filter((c) => c.checked).map((c) => c.dataset.dk);
+    const docs = new Set($$('[data-bdocs]').filter((c) => c.checked).map((c) => +c.dataset.bdocs));
+    const add = $$('[data-bnew]').filter((c) => c.checked).map((c) => news[+c.dataset.bnew]);
+    let n = 0;
+    ups.forEach((u, i) => {
+      const ks = sel.filter((k) => k.startsWith(i + ':')).map((k) => k.slice(String(i).length + 1));
+      if (ks.length || docs.has(i)) { applyDiff(u.cur, u.f, ks, u.files, docs.has(i)); n++; }
+    });
+    reindex(); closeModal(); render(); scheduleSave();
+    add.forEach((a) => addFromAI(a.f, [], a.files));
+    toast(`기존 계약 ${n}건을 갱신했습니다${add.length ? ` · 새 계약 ${add.length}건은 내용 확인 후 "확인 완료"를 눌러 주세요` : ''}`);
+  } });
+}
 function showDiff(cur, f, review, files) {
   files = files || [];
-  const keys = Object.keys(FIELD_LABEL).filter((k) => f[k] !== undefined && String(f[k] ?? '') !== String(cur[k] ?? ''));
-  const show = (k, v) => k === 'amount' ? fmt(v) : k === 'parentId' ? (byId.get(v)?.title || '없음') : esc(v || '—');
+  const keys = diffKeys(cur, f);
   modal(`<div class="m-head"><h2 id="modalTitle">바뀐 내용 확인</h2><button type="button" class="icon-btn" data-m="cancel" aria-label="닫기">${ICON.x}</button></div>
     <div class="m-body">
       ${review.length ? `<div class="ai-banner"><strong>확인할 점</strong><ul>${review.map((r) => `<li>${esc(r)}</li>`).join('')}</ul></div>` : ''}
-      ${keys.length ? `<div class="diff">${keys.map((k) => `<label class="drow"><input type="checkbox" data-dk="${k}" checked><span class="dk">${FIELD_LABEL[k]}</span><span class="dv"><del>${show(k, cur[k])}</del><ins>${show(k, f[k])}</ins></span></label>`).join('')}</div>` : '<p>문서 내용이 지금 대장과 같습니다. 바꿀 칸이 없습니다.</p>'}
+      ${keys.length ? diffRows(cur, f, keys, '') : '<p>문서 내용이 지금 대장과 같습니다. 바꿀 칸이 없습니다.</p>'}
       ${files.length ? `<label class="check" style="margin:0"><input type="checkbox" id="diffDocs" checked>넣은 문서 ${files.length}개를 계약 문서에 보관</label>` : ''}
     </div>
     <div class="m-foot"><button type="button" class="btn" data-m="cancel">닫기</button>${keys.length ? '<button type="button" class="btn primary" data-m="ok">선택한 칸 적용</button>' : files.length ? '<button type="button" class="btn primary" data-m="ok">문서만 보관</button>' : ''}</div>`,
   { ok: () => {
     const sel = $$('[data-dk]').filter((c) => c.checked).map((c) => c.dataset.dk);
     const keepDocs = files.length > 0 && (!$('#diffDocs') || $('#diffDocs').checked);
-    const changes = sel.map((k) => ({ k, from: cur[k], to: f[k] }));
-    const confirmBizno = true; // 계약자가 바뀌면 비즈노넷 표기도 새 계약자 기준으로
-    for (const k of sel) cur[k] = f[k];
-    if (sel.includes('contractor') && (!cur.bizno || cur._biznoAuto || confirmBizno)) { cur.bizno = deriveBizno(cur.contractor); cur._biznoAuto = true; }
-    addHistory(cur, '문서로 갱신', changes, keepDocs ? files.map((fl) => fl.name) : []);
-    if (sel.length) touch(cur);
+    applyDiff(cur, f, sel, files, keepDocs);
     reindex(); closeModal(); render(); scheduleSave();
-    if (keepDocs) {
-      const labels = sel.map((k) => (FIELD_LABEL[k] || k).replace(/\(원\)$/, ''));
-      uploadDocs(cur, files, `${todayStr()} ${labels.length ? '변경 - ' + (labels.length > 4 ? labels.slice(0, 4).join('·') + ' 외 ' + (labels.length - 4) : labels.join('·')) : '자료 추가'}`);
-    }
     if (sel.length) toast(`${sel.length}개 칸을 반영했습니다`);
   } });
 }

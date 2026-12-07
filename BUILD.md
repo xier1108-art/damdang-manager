@@ -16,7 +16,7 @@
 - `winres/` — 아이콘·버전 정보, `rsrc_windows_amd64.syso` — 빌드에 쓰는 리소스
 
 ## 빌드 (Windows PC)
-1. Go 1.24 이상 설치: https://go.dev/dl/
+1. Go 1.27.4 이상 설치 (go.mod의 go 지시문과 같게): https://go.dev/dl/
 2. 이 폴더에서 PowerShell 실행
    ```
    go build -trimpath -ldflags "-s -w -H windowsgui" -o 담당사업관리.exe .

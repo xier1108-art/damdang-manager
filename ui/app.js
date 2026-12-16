@@ -799,7 +799,7 @@ function renderDetail() {
     <div class="d-body">
       ${x._ai ? `<div class="ai-banner"><strong>Claude가 문서에서 채운 계약입니다</strong>${x._ai.review && x._ai.review.length ? `<ul>${x._ai.review.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : '<span>입력값을 한 번 확인해 주세요.</span>'}${cfg.hasGcal ? '<label class="check gc-check"><input type="checkbox" id="aiGcal" checked>확인 완료 시 구글 캘린더 \'업무\'에 착수·완수 일정 추가</label>' : ''}${(pendingDocs.get(x.id) || []).length ? `<label class="check gc-check"><input type="checkbox" id="aiDocs" checked>넣은 문서 ${pendingDocs.get(x.id).length}개를 계약 문서에 보관</label>` : ''}<div class="row"><button type="button" class="btn sm primary" data-act="aiOk">확인 완료</button><button type="button" class="btn sm" data-act="aiCancel">추가 취소</button></div></div>` : ''}
       <div class="grid2">
-        <label class="fld">학교<select data-k="school">${opt(data.options.schools, x.school)}</select></label>
+        <label class="fld">학교<select data-k="school">${opt(data.options.schools, x.school)}<option value="__new">+ 새 학교 추가…</option></select></label>
         <label class="fld">항목<select data-k="category">${opt(data.options.categories, x.category)}</select></label>
         <label class="fld">상태<select data-k="status">${opt(data.options.statuses, x.status)}</select></label>
         <label class="fld">차수<select data-k="phase">${opt(data.options.phases, x.phase)}</select></label>
@@ -912,6 +912,10 @@ function onField(e, final) {
   if (!x) return;
   const k = f.dataset.k;
   let v = f.value;
+  if (k === 'school' && v === '__new') { // input·change 둘 다 가로채 원래 학교 값이 덮어쓰이지 않게
+    if (final) promptNewSchool(x, f);
+    return;
+  }
   if (k === 'amount') {
     const n = parseInt(v.replace(/[^\d]/g, ''), 10) || 0;
     x.amount = n;
@@ -955,6 +959,135 @@ function toast(msg, actLabel, act) {
   if (actLabel) t.querySelector('button').onclick = () => { t.hidden = true; act(); };
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { t.hidden = true; }, actLabel ? 8000 : 3500);
+}
+
+// ---------- 학교 목록 편집 ----------
+function ensureSchool(name) {
+  const s = (name || '').trim();
+  if (!s || s.startsWith('*') || data.options.schools.includes(s)) return;
+  data.options.schools.push(s);
+}
+function promptNewSchool(x, selEl) {
+  const prev = x.school;
+  selEl.value = prev; // 취소·바깥 클릭·Esc로 닫혀도 원래 선택 값 유지
+  modal(`<div class="m-head"><h2 id="modalTitle">새 학교 추가</h2><button type="button" class="icon-btn" data-m="cancel" aria-label="닫기">${ICON.x}</button></div>
+    <div class="m-body">
+      <label class="fld">학교 이름<input id="newSchoolIn" placeholder="예: 응암초" autocomplete="off"></label>
+    </div>
+    <div class="m-foot"><button type="button" class="btn" data-m="cancel">취소</button><button type="button" class="btn primary" data-m="ok">확인</button></div>`,
+  { ok: () => {
+    const name = ($('#newSchoolIn').value || '').trim();
+    if (!name) { toast('학교 이름을 입력해 주세요'); $('#newSchoolIn').focus(); return; }
+    if (!data.options.schools.includes(name)) data.options.schools.push(name);
+    x.school = name;
+    touch(x);
+    reindex();
+    if (ui.school !== '__all' && ui.school !== x.school) ui.school = x.school;
+    closeModal(); render(); scheduleSave();
+  } });
+  const inp = $('#newSchoolIn');
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); modalHandlers.ok(); } });
+  setTimeout(() => { if ($('#newSchoolIn')) $('#newSchoolIn').focus(); }, 30);
+}
+function openSchoolEditor() {
+  const counts = new Map();
+  for (const x of data.items) counts.set(x.school, (counts.get(x.school) || 0) + 1);
+  const initial = [], seenInit = new Set();
+  for (const s of data.options.schools) if (s && !seenInit.has(s)) { seenInit.add(s); initial.push(s); }
+  for (const s of counts.keys()) if (s && !seenInit.has(s)) { seenInit.add(s); initial.push(s); }
+  const makeRow = (name, old, cnt) => `<div class="se-row" data-cnt="${cnt}">
+    <span class="dot" style="background:${schoolColor(name)[0]}"></span>
+    <input type="text" class="se-name" value="${esc(name)}" data-old="${esc(old)}" aria-label="학교 이름">
+    <span class="se-del-tag">삭제</span>
+    <span class="se-cnt num">${cnt}건</span>
+    <button type="button" class="icon-btn se-mv" data-se="up" aria-label="위로 이동" title="위로 이동">${ICON.up}</button>
+    <button type="button" class="icon-btn se-mv" data-se="down" aria-label="아래로 이동" title="아래로 이동">${ICON.down}</button>
+    <button type="button" class="icon-btn se-del" data-se="del" aria-label="삭제" title="삭제">${ICON.trash}</button>
+  </div>`;
+  modal(`<div class="m-head"><h2 id="modalTitle">학교 목록 편집</h2><button type="button" class="icon-btn" data-m="cancel" aria-label="닫기">${ICON.x}</button></div>
+    <div class="m-body">
+      <p class="hint" style="margin:0">이름을 고치면 해당 학교 계약도 함께 바뀝니다. 순서대로 사이드바와 목록에 표시됩니다.</p>
+      <div class="se-list" id="seList">${initial.map((s) => makeRow(s, s, counts.get(s) || 0)).join('')}</div>
+      <div class="se-warn" id="seWarn" hidden></div>
+      <div class="se-add">
+        <input type="text" id="seAddInput" placeholder="+ 학교 추가" aria-label="새 학교 추가" autocomplete="off">
+        <button type="button" class="btn sm" id="seAddBtn">추가</button>
+      </div>
+    </div>
+    <div class="m-foot"><button type="button" class="btn" data-m="cancel">취소</button><button type="button" class="btn primary" data-m="ok">저장</button></div>`,
+  { ok: () => {
+    const rows = $$('.se-row', $('#seList'));
+    const nextSchools = [], seen = new Set();
+    const renameMap = new Map(), deletedSet = new Set();
+    for (const r of rows) {
+      const inp = $('.se-name', r);
+      const old = inp.dataset.old || '';
+      if (r.classList.contains('is-del')) {
+        if (old) deletedSet.add(old);
+        continue;
+      }
+      const name = inp.value.trim();
+      if (!name) { toast('학교 이름을 비워 둘 수 없습니다'); inp.focus(); return; }
+      if (old && old !== name) renameMap.set(old, name);
+      if (!seen.has(name)) { seen.add(name); nextSchools.push(name); }
+    }
+    // 이름 변경·병합·삭제를 계약에 한 번에 반영(서로 이름을 맞바꿔도 꼬이지 않게)
+    for (const x of data.items) {
+      if (deletedSet.has(x.school)) {
+        if (x.school !== '*미지정') { x.school = '*미지정'; touch(x); }
+      } else if (renameMap.has(x.school)) {
+        x.school = renameMap.get(x.school);
+        touch(x);
+      }
+    }
+    data.options.schools = nextSchools;
+    if (ui.school !== '__all') {
+      if (deletedSet.has(ui.school)) ui.school = '__all';
+      else if (renameMap.has(ui.school)) ui.school = renameMap.get(ui.school);
+      else if (!nextSchools.includes(ui.school)) ui.school = '__all';
+    }
+    reindex(); closeModal(); render(); scheduleSave(); toast('학교 목록을 저장했습니다');
+  } });
+  const list = $('#seList'), warn = $('#seWarn'), addIn = $('#seAddInput'), addBtn = $('#seAddBtn');
+  const syncRows = () => {
+    const rs = $$('.se-row', list);
+    rs.forEach((r, i) => {
+      $('[data-se="up"]', r).disabled = i === 0;
+      $('[data-se="down"]', r).disabled = i === rs.length - 1;
+    });
+    const msgs = rs.filter((r) => r.classList.contains('is-del') && Number(r.dataset.cnt) > 0)
+      .map((r) => `${$('.se-name', r).dataset.old} 계약 ${r.dataset.cnt}건은 *미지정으로 옮겨집니다`);
+    warn.hidden = !msgs.length;
+    warn.innerHTML = msgs.map((m) => `<div>${esc(m)}</div>`).join('');
+  };
+  list.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-se]'); if (!btn) return;
+    const row = btn.closest('.se-row'); if (!row) return;
+    const act = btn.dataset.se;
+    if (act === 'up' && row.previousElementSibling) { list.insertBefore(row, row.previousElementSibling); syncRows(); btn.focus(); }
+    else if (act === 'down' && row.nextElementSibling) { list.insertBefore(row.nextElementSibling, row); syncRows(); btn.focus(); }
+    else if (act === 'del') {
+      if (!(Number(row.dataset.cnt) > 0)) { row.remove(); syncRows(); return; }
+      const on = row.classList.toggle('is-del');
+      $('.se-name', row).disabled = on;
+      btn.title = on ? '삭제 취소' : '삭제';
+      btn.setAttribute('aria-label', on ? '삭제 취소' : '삭제');
+      syncRows();
+    }
+  });
+  const addSchool = () => {
+    const name = addIn.value.trim();
+    if (!name) { toast('학교 이름을 입력해 주세요'); addIn.focus(); return; }
+    if ($$('.se-row .se-name', list).some((i) => i.value.trim() === name)) { toast('이미 목록에 있는 학교입니다'); addIn.focus(); return; }
+    list.insertAdjacentHTML('beforeend', makeRow(name, '', 0));
+    addIn.value = '';
+    syncRows();
+    list.lastElementChild.scrollIntoView({ block: 'nearest' });
+    addIn.focus();
+  };
+  addBtn.addEventListener('click', addSchool);
+  addIn.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addSchool(); } });
+  syncRows();
 }
 
 // ---------- 설정 ----------
@@ -1011,7 +1144,7 @@ async function openSettings(focus) {
       <section class="set-sec">
         <h3>목록</h3>
         <div class="grid2">
-          <label class="fld">학교 (한 줄에 하나)<textarea id="optSchools" rows="6">${esc(data.options.schools.join('\n'))}</textarea></label>
+          <div class="fld">학교 <span class="hint">순서·이름 변경·추가·삭제</span><div><button type="button" class="btn sm" data-m="schools">학교 목록 편집</button></div></div>
           <label class="fld">항목 (한 줄에 하나)<textarea id="optCats" rows="6">${esc(data.options.categories.join('\n'))}</textarea></label>
         </div>
       </section>
@@ -1038,12 +1171,11 @@ async function openSettings(focus) {
     </div>`, {
     ok: async () => {
       try { await saveSettingsForm(); } catch (e) { toast('설정을 저장하지 못했습니다: ' + (e.message || e)); return; }
-      const lines = (id) => $(id).value.split('\n').map((s) => s.trim()).filter(Boolean);
-      const s = lines('#optSchools'), c = lines('#optCats');
-      if (s.length) data.options.schools = s;
+      const c = $('#optCats').value.split('\n').map((s) => s.trim()).filter(Boolean);
       if (c.length) data.options.categories = c;
       closeModal(); render(); scheduleSave(); setupAutoSync(); toast('설정을 저장했습니다');
     },
+    schools: () => { closeModal(); openSchoolEditor(); },
     test: async () => {
       await saveSettingsForm();
       const out = $('#testOut');
@@ -1258,6 +1390,8 @@ function addFromAI(f, review, files) {
   f = normAI({ amount: 0, parentId: '', ...f });
   review = [...(f.review || []), ...review];
   delete f.review; delete f.files;
+  f.school = (f.school || '').trim() || '*미지정'; // AI가 학교를 비워 보내면 미지정으로
+  ensureSchool(f.school);
   const item = blank({ ...f, bizno: deriveBizno(f.contractor), _biznoAuto: true, _ai: { review, at: new Date().toISOString() } });
   if (item.parentId) ui.expanded.add(item.parentId);
   if (files.length) pendingDocs.set(item.id, files);
@@ -1271,6 +1405,11 @@ function diffRows(cur, f, keys, pre) {
 }
 // 고른 칸을 계약에 반영하고 이력·문서 보관까지(화면 갱신·저장은 부르는 쪽)
 function applyDiff(cur, f, sel, files, keepDocs) {
+  if (sel.includes('school')) {
+    const s = (f.school || '').trim();
+    if (s) f.school = s;
+    ensureSchool(f.school);
+  }
   const changes = sel.map((k) => ({ k, from: cur[k], to: f[k] }));
   for (const k of sel) cur[k] = f[k];
   if (sel.includes('contractor')) { cur.bizno = deriveBizno(cur.contractor); cur._biznoAuto = true; } // 계약자가 바뀌면 비즈노넷 표기도 새 계약자 기준으로
@@ -1803,6 +1942,7 @@ function bind() {
   $('#expandAll').addEventListener('change', (e) => { ui.expandAll = e.target.checked; if (!ui.expandAll) ui.expanded.clear(); render(); });
   $('#activeOnly').addEventListener('change', (e) => { ui.activeOnly = e.target.checked; render(); });
   $('#btnNew').addEventListener('click', () => addItem(blank()));
+  $('#btnSchoolEdit').addEventListener('click', () => openSchoolEditor());
   $('#btnAI').addEventListener('click', () => openAIModal('new'));
   // 창 어디에든 파일을 끌어 놓으면 문서로 추가
   let dragN = 0;

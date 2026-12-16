@@ -561,3 +561,32 @@ button.cal-ev.cal-g{cursor:pointer;border:0;font:inherit;font-size:12px;text-ali
 .bfiles{font-size:12px;word-break:break-all}
 .brev{margin:0;padding-left:18px;font-size:13px;color:var(--ai-ink)}
 .check.bdocs{margin:0}
+
+/* 학교 목록 편집 */
+.side-head{display:flex;align-items:center;justify-content:space-between;padding:0 6px 6px 10px}
+.side-head .side-label{padding:0}
+.side-edit{width:24px;height:24px;background:none;color:var(--muted)}
+.side-edit:hover{color:var(--ink)}
+.side-edit svg{width:13px;height:13px}
+.se-list{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:10px;max-height:360px;overflow:auto}
+.se-row{display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid var(--line2);background:var(--surface)}
+.se-row:last-child{border-bottom:0}
+.se-row.is-del{background:var(--bad-bg)}
+.se-name{flex:1;min-width:0;height:32px;border:1px solid transparent;border-radius:7px;padding:0 8px;background:transparent;color:var(--ink);font-size:14px;font-weight:500;outline:0}
+.se-name:hover{border-color:var(--line)}
+.se-name:focus{border-color:var(--accent);background:var(--surface);box-shadow:0 0 0 3px rgba(47,91,234,.14)}
+.se-row.is-del .se-name{text-decoration:line-through;color:var(--muted);pointer-events:none}
+.se-cnt{font-size:12px;color:var(--muted);flex:none;min-width:34px;text-align:right}
+.se-del-tag{display:none;font-size:11px;font-weight:700;padding:2px 6px;border-radius:5px;background:var(--surface);border:1px solid var(--bad-line);color:var(--bad-ink);flex:none}
+.se-row.is-del .se-del-tag{display:inline-block}
+.se-mv,.se-del{width:28px;height:28px;background:transparent;color:var(--muted)}
+.se-mv:hover,.se-del:hover{background:var(--chip-btn);color:var(--ink)}
+.se-mv:disabled{opacity:.3;pointer-events:none}
+.se-del:hover,.se-row.is-del .se-del{color:var(--bad-ink)}
+.se-row.is-del .se-del{background:var(--surface)}
+.se-del svg{width:14px;height:14px}
+.se-warn{font-size:12.5px;color:var(--warn-ink);background:var(--warn-card);border:1px solid var(--warn-line);border-radius:9px;padding:9px 12px;display:flex;flex-direction:column;gap:3px}
+.se-add{display:flex;gap:8px;align-items:center}
+.se-add input{flex:1;min-width:0;height:34px;border:1px solid var(--field);border-radius:8px;padding:0 10px;background:var(--surface);color:var(--ink);outline:0}
+.se-add input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(47,91,234,.14)}
+.se-add .btn.sm{height:34px}

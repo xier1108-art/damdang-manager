@@ -15,6 +15,9 @@ func TestContractsToolSchema(t *testing.T) {
 	if up["id"].(map[string]any)["enum"].([]string)[0] != "a1" {
 		t.Error("id는 대장 계약 중에서만")
 	}
+	if _, ok := up["school"].(map[string]any)["enum"]; ok {
+		t.Error("school은 목록에 없는 학교도 받을 수 있게 enum이 아니어야 함")
+	}
 	req := p["contracts"].(map[string]any)["items"].(map[string]any)["required"].([]string)
 	if req[0] != "files" || !contains(req, "title") {
 		t.Errorf("새 계약 필수 칸: %v", req)

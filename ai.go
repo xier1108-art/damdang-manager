@@ -295,10 +295,18 @@ func contractTool(ctx aiContext) map[string]any {
 	enum := func(v []string, d string) map[string]any {
 		return map[string]any{"type": "string", "enum": v, "description": d}
 	}
-	schools := append([]string{}, ctx.Schools...)
-	if !contains(schools, "*미지정") {
-		schools = append(schools, "*미지정")
+	schools := []string{}
+	for _, s := range ctx.Schools {
+		if s != "" && !strings.HasPrefix(s, "*") {
+			schools = append(schools, s)
+		}
 	}
+	// 목록에 없는 학교도 AI가 새 약칭으로 적을 수 있게 enum 대신 자유 문자열로 둔다
+	schoolDesc := "학교 이름. "
+	if len(schools) > 0 {
+		schoolDesc += "목록(" + strings.Join(schools, ", ") + ")에 있는 학교면 그 표기 그대로. "
+	}
+	schoolDesc += "목록에 없으면 문서의 학교명을 목록과 같은 짧은 표기(예: 'OO초', 'OO중', 'OO고', 학교가 아닌 기관은 기관 약칭)로 새로 적는다. 학교를 알 수 없을 때만 *미지정"
 	phases := append([]string{}, ctx.Phases...)
 	for _, p := range []string{"단일", "총괄", "1차", "2차", "3차", "4차", "5차"} {
 		if !contains(phases, p) {
@@ -312,7 +320,7 @@ func contractTool(ctx aiContext) map[string]any {
 			"type": "object",
 			"properties": map[string]any{
 				"title":        str("요약명"),
-				"school":       enum(schools, "학교(목록에 없으면 *미지정)"),
+				"school":       str(schoolDesc),
 				"category":     enum(ctx.Categories, "항목"),
 				"phase":        enum(phases, "차수: 일반 계약은 단일"),
 				"parentId":     map[string]any{"type": "string", "enum": parents, "description": desc},

@@ -1136,6 +1136,12 @@ async function openSettings(focus) {
           <label class="fld">클라이언트 보안 비밀<input id="sGSecret" type="password" autocomplete="off" placeholder="${st.hasGoogleSecret ? '저장됨 — 바꿀 때만 입력' : 'GOCSPX-…'}"></label>
         </details>
       </section>
+      <section class="set-sec" id="secG2B">
+        <h3>나라장터 조회 <span class="hint">계약·납품요구를 대장과 대조</span></h3>
+        <label class="fld">공공데이터포털 인증키 <span class="hint">data.go.kr의 '나라장터 계약정보서비스'·'나라장터쇼핑몰 품목정보 서비스' 활용신청 · 이 PC의 Windows 계정으로 암호화해 저장</span>
+          <input id="sG2B" type="password" autocomplete="off" placeholder="${st.hasG2BKey ? '저장됨 ' + esc(st.g2bKeyMasked) + ' — 바꿀 때만 입력' : '일반 인증키'}"></label>
+        <label class="fld">계약기관 전체 이름 <span class="hint">앞의 '서울특별시교육청'까지 적어야 조회됩니다 · 비우면 기본</span><input id="sG2BInst" value="${esc(st.g2bInst || '')}"></label>
+      </section>
       <section class="set-sec">
         <h3>네트워크</h3>
         <label class="fld">프록시 (내부망에서 필요할 때만) <input id="sProxy" value="${esc(st.proxy || '')}" placeholder="예: 10.0.0.1:8080"></label>
@@ -1248,6 +1254,8 @@ async function saveSettingsForm() {
   if ($('#sKey').value.trim()) o.anthropicKey = $('#sKey').value.trim();
   if ($('#sNotion').value.trim()) o.notionToken = $('#sNotion').value.trim();
   if ($('#sGSecret') && $('#sGSecret').value.trim()) o.googleSecret = $('#sGSecret').value.trim();
+  if ($('#sG2B').value.trim()) o.g2bKey = $('#sG2B').value.trim();
+  o.g2bInst = $('#sG2BInst').value.trim();
   o.gcalCalendar = $('#sGcalCal').value.trim();
   if ($$('[data-gshow]').length) o.gcalShow = $$('[data-gshow]').filter((c) => c.checked).map((c) => c.value);
   await postSettings(o);
@@ -1404,7 +1412,7 @@ function diffRows(cur, f, keys, pre) {
   return `<div class="diff">${keys.map((k) => `<label class="drow"><input type="checkbox" data-dk="${pre}${k}" checked><span class="dk">${FIELD_LABEL[k]}</span><span class="dv"><del>${show(k, cur[k])}</del><ins>${show(k, f[k])}</ins></span></label>`).join('')}</div>`;
 }
 // 고른 칸을 계약에 반영하고 이력·문서 보관까지(화면 갱신·저장은 부르는 쪽)
-function applyDiff(cur, f, sel, files, keepDocs) {
+function applyDiff(cur, f, sel, files, keepDocs, source) {
   if (sel.includes('school')) {
     const s = (f.school || '').trim();
     if (s) f.school = s;
@@ -1413,7 +1421,7 @@ function applyDiff(cur, f, sel, files, keepDocs) {
   const changes = sel.map((k) => ({ k, from: cur[k], to: f[k] }));
   for (const k of sel) cur[k] = f[k];
   if (sel.includes('contractor')) { cur.bizno = deriveBizno(cur.contractor); cur._biznoAuto = true; } // 계약자가 바뀌면 비즈노넷 표기도 새 계약자 기준으로
-  addHistory(cur, '문서로 갱신', changes, keepDocs ? files.map((fl) => fl.name) : []);
+  addHistory(cur, source || '문서로 갱신', changes, keepDocs ? files.map((fl) => fl.name) : []);
   if (sel.length) touch(cur);
   if (keepDocs) {
     const labels = sel.map((k) => (FIELD_LABEL[k] || k).replace(/\(원\)$/, ''));
@@ -1464,6 +1472,271 @@ function showDiff(cur, f, review, files) {
     reindex(); closeModal(); render(); scheduleSave();
     if (sel.length) toast(`${sel.length}개 칸을 반영했습니다`);
   } });
+}
+
+// ---------- 나라장터 확인 ----------
+let g2bAbort = null;
+
+function g2bFields(fields) {
+  const f = {};
+  if (!fields || typeof fields !== 'object') return f;
+  for (const k of Object.keys(FIELD_LABEL)) {
+    const v = fields[k];
+    if (v === undefined || v === null || v === '' || (k === 'amount' && !Number(v))) continue;
+    f[k] = k === 'amount' ? Number(v) : v;
+  }
+  return f;
+}
+
+// 계약명으로 항목·차수 짐작(추가한 뒤 상세에서 고칠 수 있다)
+function g2bCategory(r) {
+  const n = r.name || '', has = (c) => data.options.categories.includes(c);
+  let c = r.kind;
+  if (r.kind === '용역') c = /설계의도/.test(n) ? '기타용역' : /건설사업관리/.test(n) ? '건설사업관리' : /감리/.test(n) ? '감리' : /폐기물/.test(n) ? '폐기물' : /설계/.test(n) ? '설계' : '기타용역';
+  return has(c) ? c : data.options.categories[0] || '';
+}
+function g2bPhase(r) {
+  const m = (r.name || '').match(/\((?:장기계속|장기)?[-, ]*(\d+차)\)/);
+  const p = m ? m[1] : /\(장기계속\)/.test(r.name || '') ? '1차' : '단일';
+  if (!data.options.phases.includes(p)) data.options.phases.push(p);
+  return p;
+}
+
+function openG2B() {
+  if (g2bAbort) { g2bAbort.abort(); g2bAbort = null; }
+  if (!cfg.hasG2BKey) {
+    modal(`<div class="m-head"><h2 id="modalTitle">나라장터 인증키가 필요합니다</h2><button type="button" class="icon-btn" data-m="cancel" aria-label="닫기">${ICON.x}</button></div>
+      <div class="m-body"><p>나라장터에서 계약·납품요구 변경사항을 확인하려면 공공데이터포털 인증키를 설정에 한 번 넣어 두어야 합니다.</p></div>
+      <div class="m-foot"><button type="button" class="btn" data-m="cancel">닫기</button><button type="button" class="btn primary" data-m="ok">설정 열기</button></div>`,
+    { ok: () => { closeModal(); openSettings('#secG2B'); } });
+    return;
+  }
+  const today = todayStr();
+  const defBgn = addDays(today, -90);
+  modal(`<div class="m-head"><h2 id="modalTitle">나라장터 확인</h2><button type="button" class="icon-btn" data-m="cancel" aria-label="닫기">${ICON.x}</button></div>
+    <div class="m-body" id="g2bBody">
+      <p class="muted">나라장터에서 우리 청의 공사·용역 계약과 관급자재 납품요구를 조회해 대장과 대조합니다.</p>
+      <div class="grid2">
+        <label class="fld">시작일<input type="date" id="g2bBgn" value="${defBgn}"></label>
+        <label class="fld">종료일<input type="date" id="g2bEnd" value="${today}"></label>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap" id="g2bQuick">
+        <button type="button" class="btn sm" data-g2bq="1m">1개월</button>
+        <button type="button" class="btn sm" data-g2bq="3m">3개월</button>
+        <button type="button" class="btn sm" data-g2bq="year">올해</button>
+      </div>
+      <div id="g2bMsg" class="test-out" aria-live="polite"></div>
+    </div>
+    <div class="m-foot"><button type="button" class="btn" data-m="cancel">취소</button><button type="button" class="btn primary" data-m="ok" id="g2bGo">확인</button></div>`,
+  { ok: async () => {
+    if (g2bAbort) return;
+    const body = $('#g2bBody'), msg = $('#g2bMsg'), go = $('#g2bGo');
+    const bgnIn = $('#g2bBgn'), endIn = $('#g2bEnd');
+    if (!body || !msg || !go || !bgnIn || !endIn) return;
+    const bgn = bgnIn.value, end = endIn.value;
+    if (!bgn || !end) { msg.innerHTML = '<span class="bad">시작일과 종료일을 입력해 주세요.</span>'; return; }
+    if (bgn > end) { msg.innerHTML = '<span class="bad">시작일이 종료일보다 늦습니다.</span>'; return; }
+    if (Math.round((Date.parse(end) - Date.parse(bgn)) / 86400000) > 370) {
+      msg.innerHTML = '<span class="bad">조회 기간은 최대 370일까지 지정할 수 있습니다.</span>';
+      return;
+    }
+    const setBusy = (on) => {
+      go.disabled = on;
+      bgnIn.disabled = on;
+      endIn.disabled = on;
+      $$('#g2bQuick button').forEach((b) => { b.disabled = on; });
+    };
+    setBusy(true);
+    msg.innerHTML = '<span><span class="spin"></span> 나라장터에서 받는 중…</span><span class="muted">기간이 길면 몇십 초 걸릴 수 있습니다. 창을 닫으면 취소됩니다.</span>';
+    const ac = new AbortController();
+    g2bAbort = ac;
+    const back = $('#modalBack');
+    const obs = new MutationObserver(() => {
+      if (back.hidden || !body.isConnected) {
+        if (g2bAbort === ac) g2bAbort = null;
+        ac.abort();
+        obs.disconnect();
+      }
+    });
+    obs.observe(back, { attributes: true, attributeFilter: ['hidden'] });
+    obs.observe($('#modal'), { childList: true });
+    try {
+      const r = await fetch('api/g2b/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bgn, end, items: data.items, schools: data.options.schools }),
+        signal: ac.signal,
+      });
+      if (!r.ok) throw new Error((await r.text()).trim() || `조회 실패 (${r.status})`);
+      const out = await r.json();
+      if (ac.signal.aborted || !body.isConnected) return;
+      obs.disconnect();
+      if (g2bAbort === ac) g2bAbort = null;
+      showG2B(out);
+    } catch (e) {
+      obs.disconnect();
+      if (g2bAbort === ac) g2bAbort = null;
+      if (ac.signal.aborted || (e && e.name === 'AbortError') || !body.isConnected) return;
+      setBusy(false);
+      msg.innerHTML = `<span class="bad">${esc(e.message || String(e))}</span>`;
+    }
+  } });
+  $('#g2bQuick').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-g2bq]');
+    if (!b || b.disabled) return;
+    const t = todayStr(), q = b.dataset.g2bq;
+    $('#g2bEnd').value = t;
+    $('#g2bBgn').value = q === '1m' ? addDays(t, -30) : q === '3m' ? addDays(t, -90) : `${t.slice(0, 4)}-01-01`;
+  });
+}
+
+function showG2B(out) {
+  out = out || {};
+  const ups = (out.updates || [])
+    .filter((u) => u && byId.has(u.id))
+    .map((u) => {
+      const cur = byId.get(u.id);
+      const f = g2bFields(u.fields);
+      const keys = diffKeys(cur, f);
+      const review = Array.isArray(u.review) ? u.review.filter(Boolean) : [];
+      return { id: u.id, cur, f, keys, review, url: u.url || '', name: u.name || '', no: u.no || '' };
+    })
+    .filter((u) => u.keys.length || u.review.length);
+  const related = Array.isArray(out.related) ? out.related : [];
+  const failed = Array.isArray(out.failed) ? out.failed.filter(Boolean) : [];
+  const calls = Number(out.calls) || 0;
+  const contracts = Number(out.contracts) || 0;
+
+  const groups = new Map();
+  related.forEach((r, idx) => {
+    const sc = (r && r.school) || '*미지정';
+    if (!groups.has(sc)) groups.set(sc, []);
+    groups.get(sc).push({ r, idx });
+  });
+  const order = data.options.schools || [];
+  const schoolKeys = [...groups.keys()].sort((a, b) => {
+    const ia = order.indexOf(a), ib = order.indexOf(b);
+    return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.localeCompare(b, 'ko');
+  });
+
+  const rv = (r) => (r && r.length ? `<ul class="brev">${r.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>` : '');
+  const urlBtn = (u, extra) => (u ? `<button type="button" class="btn sm ghost"${extra || ''} data-g2burl="${esc(u)}">${ICON.link}나라장터에서 보기</button>` : '');
+  const hasSelectable = ups.some((u) => u.keys.length) || related.length > 0;
+  const summary = ups.length || related.length
+    ? `나라장터에서 ${fmt(contracts)}건을 조회했습니다(호출 ${fmt(calls)}회) · 갱신 후보 ${ups.length}건 · 내 학교의 다른 계약 ${related.length}건 — 적용할 항목만 체크해 두세요.`
+    : `나라장터에서 ${fmt(contracts)}건을 조회했습니다(호출 ${fmt(calls)}회) — 바뀐 내용이나 대장에 없는 계약이 없습니다.`;
+
+  modal(`<div class="m-head"><h2 id="modalTitle">나라장터 확인 결과</h2><button type="button" class="icon-btn" data-m="cancel" aria-label="닫기">${ICON.x}</button></div>
+    <div class="m-body" id="g2bRes">
+      <p class="muted" style="margin:0">${esc(summary)}</p>
+      ${failed.length ? `<div class="ai-banner"><strong>받지 못한 구간이 있어 결과가 완전하지 않습니다</strong><ul>${failed.map((m) => `<li>${esc(m)}</li>`).join('')}</ul></div>` : ''}
+      ${ups.length ? ups.map((u, i) => {
+        const sub = [u.cur.school, u.no, u.name].filter(Boolean).join(' · ');
+        return `<section class="bgrp">
+          <div class="bhead" style="flex-wrap:wrap">
+            <b>${esc(u.cur.title || u.cur.name)}</b>
+            <span class="h-src">기존 계약 갱신</span>
+            ${u.cur.status === '완료' ? '<span class="pill st-완료">완료</span>' : ''}
+            ${urlBtn(u.url, ' style="margin-left:auto"')}
+          </div>
+          ${sub ? `<div class="muted bfiles">${esc(sub)}</div>` : ''}
+          ${rv(u.review)}
+          ${u.keys.length ? (u.cur.status === '완료' ? '<div class="muted" style="font-size:12px">완료된 계약이라 기본 해제했습니다. 반영할 칸만 체크하세요.</div>' : '') + diffRows(u.cur, u.f, u.keys, i + ':') : '<p class="muted" style="margin:0">자동으로 바꿀 칸은 없습니다</p>'}
+        </section>`;
+      }).join('') : (related.length ? '<p class="muted" style="margin:0">대장에 있는 계약 중 바뀐 내용이 없습니다.</p>' : '')}
+      ${related.length ? `<details class="g-adv">
+        <summary>내 학교의 다른 계약(대장에 없음) (${related.length}건)</summary>
+        <div class="se-warn">전기·통신·소방 등 다른 담당 계약도 섞여 있습니다. 내 계약만 고르세요.</div>
+        ${schoolKeys.map((sc) => {
+          const list = groups.get(sc);
+          return `<section class="bgrp">
+            <div class="bhead"><b>${esc(sc)}</b><span class="muted" style="font-size:12px">${list.length}건</span></div>
+            ${list.map(({ r, idx }) => {
+              const firstCtr = (r.contractor || '').split('\n').map((s) => s.trim()).filter(Boolean)[0] || '';
+              const amt = Number(r.amount) ? fmt(Number(r.amount)) + '원' : '';
+              const meta = [firstCtr, amt, r.contractDate ? `체결 ${r.contractDate}` : '', r.method].filter(Boolean).join(' · ');
+              return `<div style="display:flex;align-items:flex-start;gap:8px;padding-top:8px;border-top:1px solid var(--line2)">
+                <label style="display:flex;align-items:flex-start;gap:8px;flex:1;min-width:0;cursor:pointer">
+                  <input type="checkbox" data-g2brel="${idx}" style="width:16px;height:16px;accent-color:var(--accent);margin:2px 0 0;flex:none">
+                  <span style="display:flex;flex-direction:column;gap:2px;min-width:0">
+                    <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                      ${r.kind ? `<span class="h-src">${esc(r.kind)}</span>` : ''}
+                      <b>${esc(r.name || '(계약명 없음)')}</b>
+                    </span>
+                    ${meta ? `<span class="muted" style="font-size:12px;word-break:break-all">${esc(meta)}</span>` : ''}
+                  </span>
+                </label>
+                ${urlBtn(r.url, ' style="flex:none"')}
+              </div>`;
+            }).join('')}
+          </section>`;
+        }).join('')}
+      </details>` : ''}
+    </div>
+    <div class="m-foot">
+      <button type="button" class="btn" data-m="cancel">닫기</button>
+      ${hasSelectable ? '<button type="button" class="btn primary" data-m="ok">선택한 내용 적용</button>' : ''}
+    </div>`,
+  { ok: () => {
+    const body = $('#g2bRes');
+    const sel = $$('[data-dk]', body).filter((c) => c.checked).map((c) => c.dataset.dk);
+    const add = $$('[data-g2brel]', body).filter((c) => c.checked).map((c) => related[Number(c.dataset.g2brel)]).filter(Boolean);
+    if (!sel.length && !add.length) { toast('적용할 항목을 선택해 주세요'); return; }
+    let updN = 0;
+    ups.forEach((u, i) => {
+      const pre = i + ':';
+      const ks = sel.filter((k) => k.startsWith(pre)).map((k) => k.slice(pre.length));
+      const cur = byId.get(u.id); // 창이 열린 동안 노션 동기화로 바뀌었을 수 있어 다시 찾는다
+      if (ks.length && cur) {
+        applyDiff(cur, u.f, ks, [], false, '나라장터로 갱신');
+        updN++;
+      }
+    });
+    closeModal();
+    if (add.length) {
+      add.forEach((r) => {
+        const sc = (r.school || '').trim() || '*미지정';
+        if (sc && !sc.startsWith('*') && !data.options.schools.includes(sc)) data.options.schools.push(sc);
+        const it = blank({
+          school: sc,
+          category: g2bCategory(r),
+          phase: g2bPhase(r),
+          note: r.kind === '관급자재' ? '나라장터 물품대금(조달수수료 미포함)' : '',
+          title: r.name || '',
+          name: r.name || '',
+          no: r.no || '',
+          contractor: r.contractor || '',
+          bizno: deriveBizno(r.contractor || ''),
+          _biznoAuto: true,
+          amount: Number(r.amount) || 0,
+          contractDate: r.contractDate || '',
+          startDate: r.startDate || '',
+          endDate: r.endDate || '',
+        });
+        touch(it);
+        data.items.push(it);
+      });
+    }
+    reindex(); render(); scheduleSave();
+    const parts = [];
+    if (updN) parts.push(`기존 계약 ${updN}건 갱신`);
+    if (add.length) parts.push(`새 계약 ${add.length}건 추가`);
+    toast(`나라장터 반영 완료 — ${parts.join(' · ')}`);
+  } });
+
+  const body = $('#g2bRes');
+  ups.forEach((u, i) => {
+    if (u.cur.status === '완료') {
+      $$(`[data-dk^="${i}:"]`, body).forEach((c) => { c.checked = false; });
+    }
+  });
+  body.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-g2burl]');
+    if (!b) return;
+    e.preventDefault();
+    e.stopPropagation();
+    fetch('api/open-url?u=' + encodeURIComponent(b.dataset.g2burl));
+  });
 }
 
 // ---------- 변경 이력 ----------
@@ -1944,6 +2217,7 @@ function bind() {
   $('#btnNew').addEventListener('click', () => addItem(blank()));
   $('#btnSchoolEdit').addEventListener('click', () => openSchoolEditor());
   $('#btnAI').addEventListener('click', () => openAIModal('new'));
+  $('#btnG2B').addEventListener('click', openG2B);
   // 창 어디에든 파일을 끌어 놓으면 문서로 추가
   let dragN = 0;
   const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');

@@ -42,6 +42,10 @@ var (
 
 func main() {
 	dataDir = resolveDataDir()
+	if len(os.Args) == 4 && os.Args[1] == "--patch" { // 예약작업이 몇 칸만 고칠 때(patch.go)
+		runPatch(os.Args[2], os.Args[3])
+		return
+	}
 	ensureData()
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -76,6 +80,8 @@ func main() {
 	mux.HandleFunc("/api/net-test", handleNetTest)
 	mux.HandleFunc("/api/ai/extract", handleAIExtract)
 	mux.HandleFunc("/api/notion/sync", handleNotionSync)
+	mux.HandleFunc("/api/g2b/check", handleG2BCheck)
+	mux.HandleFunc("/api/patch", handlePatch)
 	mux.HandleFunc("/api/notion/test", handleNotionTest)
 	mux.HandleFunc("/api/gcal", handleGcal)
 	mux.HandleFunc("/api/google/login", handleGoogleLogin)
@@ -106,7 +112,7 @@ func main() {
 		w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("/api/info", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"dataDir": dataDir, "dataFile": filepath.Join(dataDir, dataName), "version": "1.8.8"})
+		writeJSON(w, map[string]any{"dataDir": dataDir, "dataFile": filepath.Join(dataDir, dataName), "version": "1.9.2"})
 	})
 	go http.Serve(ln, mux)
 
@@ -235,6 +241,7 @@ func handleData(w http.ResponseWriter, r *http.Request) {
 		if time.Since(lastBackup) > 10*time.Minute {
 			makeBackup("자동")
 		}
+		body = mergeExt(body) // 화면이 모르는 외부 반영을 되돌리지 않게
 		var pretty bytes.Buffer
 		if json.Indent(&pretty, body, "", " ") == nil {
 			body = pretty.Bytes()
@@ -272,6 +279,7 @@ func handleRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	makeBackup("복원전")
+	extWaiting = nil
 	os.WriteFile(dataPath(), b, 0o644)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Write(b)

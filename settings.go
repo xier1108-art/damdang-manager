@@ -32,6 +32,8 @@ type Settings struct {
 	GoogleSecret  string   `json:"googleSecret"`  // OAuth 클라이언트 보안 비밀(있으면 중계 서버 없이 직접, 암호화)
 	GcalCalendar  string   `json:"gcalCalendar"`  // 일정을 넣을 캘린더 ID
 	TrayHinted    bool     `json:"trayHinted"`    // 창을 닫으면 트레이로 숨는다는 안내를 보였는지
+	G2BKey        string   `json:"g2bKey"`        // 공공데이터포털 인증키(나라장터 조회, 암호화)
+	G2BInst       string   `json:"g2bInst"`       // 계약기관 전체 이름(비우면 기본)
 	GcalShow      []string `json:"gcalShow"`      // 캘린더 화면에 같이 볼 구글 캘린더 ID(비면 일정을 넣는 캘린더)
 }
 
@@ -57,6 +59,10 @@ func loadSettings() Settings {
 	s.NotionToken = unseal(s.NotionToken)
 	s.GoogleRefresh = unseal(s.GoogleRefresh)
 	s.GoogleSecret = unseal(s.GoogleSecret)
+	s.G2BKey = unseal(s.G2BKey)
+	if s.G2BInst == "" {
+		s.G2BInst = defaultG2BInst
+	}
 	if s.Model == "" {
 		s.Model = defaultModel
 	}
@@ -76,6 +82,7 @@ func saveSettings(s Settings) error {
 	s.NotionToken = seal(s.NotionToken)
 	s.GoogleRefresh = seal(s.GoogleRefresh)
 	s.GoogleSecret = seal(s.GoogleSecret)
+	s.G2BKey = seal(s.G2BKey)
 	b, _ := json.MarshalIndent(s, "", " ")
 	return os.WriteFile(settingsPath(), b, 0o600)
 }
@@ -129,6 +136,7 @@ func handleSettings(w http.ResponseWriter, r *http.Request) {
 			"notionDb": s.NotionDB, "notionRelay": s.NotionRelay, "docsRoot": docsRoot(), "docsRootDefault": defaultDocsRoot(), "autoSync": s.AutoSync, "syncMinutes": s.SyncMinutes, "proxy": s.Proxy, "lastSync": s.LastSync,
 			"hasGcal": s.GoogleRefresh != "", "googleEmail": s.GoogleEmail, "hasGoogleSecret": s.GoogleSecret != "" || buildClientSecret != "",
 			"gcalCalendar": s.GcalCalendar, "gcalShow": s.GcalShow,
+			"g2bKeyMasked": mask(s.G2BKey), "hasG2BKey": s.G2BKey != "", "g2bInst": s.G2BInst,
 		})
 	case http.MethodPost:
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -170,6 +178,15 @@ func handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if v, ok := str("notionDb"); ok {
 			s.NotionDB = normalizeNotionID(v)
+		}
+		if v, ok := str("g2bKey"); ok {
+			if d, err := url.PathUnescape(v); err == nil && strings.Contains(v, "%") {
+				v = d // Encoding 키를 넣어도 Decoding 키로
+			}
+			s.G2BKey = v
+		}
+		if v, ok := str("g2bInst"); ok {
+			s.G2BInst = v
 		}
 		if v, ok := str("proxy"); ok {
 			s.Proxy = v

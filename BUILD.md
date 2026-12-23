@@ -6,6 +6,8 @@
 - `textextract.go` — HWP·HWPX·DOCX 본문 추출
 - `notion.go` — 노션 양방향 동기화
 - `settings.go` — 설정(키는 Windows DPAPI 암호화), 연결 테스트
+- `g2b.go` — 나라장터 계약·납품요구 조회와 대장 대조
+- `patch.go` — 앱 밖에서 몇 칸만 고치기(`--patch`)
 - `docs.go` — 계약 문서 보관(문서\학교\요약명 폴더)
 - `tray_windows.go` — 트레이 아이콘, 창을 닫으면 숨기기
 - `gcal.go` — 구글 로그인(OAuth·PKCE)과 구글 캘린더 API: (착수)/(완수) 일정 등록, 다른 일정 불러오기

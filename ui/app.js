@@ -146,8 +146,8 @@ function renderOwn() {
   if (ui.person && !by.has(ui.person)) ui.person = '';
   el.innerHTML = `<div class="seg" role="group" aria-label="담당">${[['mine', '내 사업', mine], ['other', '다른 담당', list.length - mine], ['all', '전체', list.length]].map(([k, n, c]) =>
     `<button type="button" data-own="${k}" class="${ui.own === k ? 'on' : ''}" aria-pressed="${ui.own === k}">${n} ${c}</button>`).join('')}</div>
-    ${ui.own === 'other' && by.size ? `<label class="sel">담당자 <select id="personSel"><option value="">전체</option>${[...by].sort((a, b) => b[1] - a[1]).map(([n, c]) => `<option value="${esc(n)}"${ui.person === n ? ' selected' : ''}>${esc(mgrLabel(n))} ${c}</option>`).join('')}</select></label>` : ''}
-    <button type="button" class="btn sm ghost" data-crew title="문서등록대장의 발주·검수·변경계약 공문에서 최근 기안자를 찾아 담당자를 정합니다">공문으로 담당자 다시 찾기</button>`;
+    ${ui.own === 'other' && by.size ? `<label class="sel"><select id="personSel" aria-label="담당자"><option value="">담당자 전체</option>${[...by].sort((a, b) => b[1] - a[1]).map(([n, c]) => `<option value="${esc(n)}"${ui.person === n ? ' selected' : ''}>${esc(mgrLabel(n))} ${c}</option>`).join('')}</select></label>` : ''}
+    <button type="button" class="btn sm ghost icon-re" data-crew aria-label="공문으로 담당자 다시 찾기" title="공문으로 담당자 다시 찾기 — 문서등록대장의 발주·검수·변경계약 공문에서 최근 기안자를 찾아 담당자를 정합니다">↻</button>`;
 }
 async function loadCrew() {
   try { const r = await (await fetch('api/managers')).json(); crew = r.ready ? r : { ready: false, me: '', people: [] }; } catch (e) { /* 담당 구분 없이 쓴다 */ }

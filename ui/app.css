@@ -54,7 +54,7 @@ svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-l
 .top-title{display:flex;align-items:baseline;gap:10px;margin-right:auto;min-width:0}
 .top-title h1{margin:0;font-size:21px;font-weight:700;white-space:nowrap}
 .top-title span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.search{display:flex;align-items:center;gap:8px;height:38px;padding:0 12px;border:1px solid var(--field);border-radius:8px;background:var(--surface);width:330px;color:var(--muted)}
+.search{display:flex;align-items:center;gap:8px;height:38px;padding:0 12px;border:1px solid var(--field);border-radius:8px;background:var(--surface);flex:1 1 190px;max-width:330px;color:var(--muted)}
 .search:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px rgba(47,91,234,.14)}
 .search input{border:0;outline:0;flex:1;min-width:0;background:transparent;color:var(--ink)}
 .btn{height:38px;padding:0 14px;border:1px solid var(--field);border-radius:8px;background:var(--surface);font-weight:600;color:var(--ink2);display:inline-flex;align-items:center;gap:7px;cursor:pointer;white-space:nowrap}
@@ -223,7 +223,6 @@ mark{background:var(--mark);color:inherit;border-radius:2px}
 .toast button:hover{background:#4A5160}
 
 @media (max-width:1280px){
-  .search{width:240px}
   .detail{width:380px}
   .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
@@ -556,7 +555,12 @@ button.cal-ev.cal-g{cursor:pointer;border:0;font:inherit;font-size:12px;text-ali
 .row-in input{flex:1}
 /* 여러 문서 반영 확인 */
 .own-bar[hidden]{display:none}
-.own-bar{margin-bottom:-4px}
+.own-bar{display:flex;align-items:center;gap:6px;padding-right:8px;border-right:1px solid var(--line)}
+.own-bar .icon-re{width:32px;padding:0;justify-content:center;font-size:16px}
+.filters .seg button{padding:0 10px;white-space:nowrap}
+.filters .sel{white-space:nowrap}
+.filters .sel select{max-width:120px}
+.filters .check,.filters .grp-all{white-space:nowrap}
 .tag.mgr{background:var(--seg);color:var(--ink2);white-space:nowrap}
 .vd{display:flex;flex-direction:column;gap:4px;font-size:13px}
 .vd .pill{align-self:flex-start}

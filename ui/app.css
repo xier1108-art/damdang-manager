@@ -555,6 +555,15 @@ button.cal-ev.cal-g{cursor:pointer;border:0;font:inherit;font-size:12px;text-ali
 .row-in{display:flex;gap:6px}
 .row-in input{flex:1}
 /* 여러 문서 반영 확인 */
+.own-bar[hidden]{display:none}
+.own-bar{margin-bottom:-4px}
+.tag.mgr{background:var(--seg);color:var(--ink2);white-space:nowrap}
+.vd{display:flex;flex-direction:column;gap:4px;font-size:13px}
+.vd .pill{align-self:flex-start}
+.vd-app .pill{background:#DBEDDB;color:#1C3829}
+.vd-g2b .pill{background:#FDECC8;color:#402C1B}
+.vd-check .pill{background:#FFE2DD;color:#5D1715}
+.vd ul{margin:0;padding-left:18px;color:var(--ink2);font-size:12px}
 .bgrp{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid var(--line);border-radius:10px}
 .bhead{display:flex;align-items:center;gap:8px}
 .bhead input{width:16px;height:16px;accent-color:var(--accent);margin:0}

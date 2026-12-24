@@ -82,6 +82,7 @@ func main() {
 	mux.HandleFunc("/api/notion/sync", handleNotionSync)
 	mux.HandleFunc("/api/g2b/check", handleG2BCheck)
 	mux.HandleFunc("/api/patch", handlePatch)
+	mux.HandleFunc("/api/managers", handleManagers)
 	mux.HandleFunc("/api/notion/test", handleNotionTest)
 	mux.HandleFunc("/api/gcal", handleGcal)
 	mux.HandleFunc("/api/google/login", handleGoogleLogin)
@@ -112,7 +113,7 @@ func main() {
 		w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("/api/info", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"dataDir": dataDir, "dataFile": filepath.Join(dataDir, dataName), "version": "1.9.2"})
+		writeJSON(w, map[string]any{"dataDir": dataDir, "dataFile": filepath.Join(dataDir, dataName), "version": "1.10.0"})
 	})
 	go http.Serve(ln, mux)
 

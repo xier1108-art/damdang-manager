@@ -38,7 +38,7 @@ const STATUS_ORDER = { '진행': 0, '중지': 1, '완료': 2 };
 
 let data = null;
 const ui = {
-  view: 'list', school: '__all', status: '전체', cat: '전체', q: '', kpi: null,
+  own: 'mine', person: '', view: 'list', school: '__all', status: '전체', cat: '전체', q: '', kpi: null,
   expandAll: false, expanded: new Set(), sel: null, sort: { key: null, dir: 1 }, activeOnly: true,
   colW: {}, calMonth: null, calMore: null, collapsed: new Set(), calSide: true, calShowContracts: true, calEdit: null,
 };
@@ -124,15 +124,78 @@ function touch(item) { item.updatedAt = new Date().toISOString(); }
 
 // ---------- 필터 ----------
 function inSchool(x) { return ui.school === '__all' || x.school === ui.school; }
+// ---------- 담당자 ----------
+// x.mgr 이름, x.mgrBy 'doc'(그 계약의 공문)·'guess'(같은 학교 공문·업무분장)·'user'(직접 고름), x.mgrWhy 근거
+let crew = { ready: false, me: '', people: [] };
+const jobOf = (name) => (crew.people.find((p) => p.name === name) || {}).job || '';
+const mgrLabel = (name) => name + (jobOf(name) ? '·' + jobOf(name) : '');
+const isMine = (x) => !x.mgr || x.mgr === crew.me; // 담당자를 모르는 계약은 내 사업 쪽에 보인다
+function ownHit(x) {
+  if (!crew.ready || ui.own === 'all') return true;
+  if (ui.own === 'mine') return isMine(x);
+  return !isMine(x) && (!ui.person || x.mgr === ui.person);
+}
+const inScope = (x) => inSchool(x) && ownHit(x);
+function renderOwn() {
+  const el = $('#ownBar'); if (!el) return;
+  el.hidden = !crew.ready;
+  if (!crew.ready) return;
+  const list = data.items.filter(inSchool), mine = list.filter(isMine).length;
+  const by = new Map();
+  for (const x of list) if (!isMine(x)) by.set(x.mgr, (by.get(x.mgr) || 0) + 1);
+  if (ui.person && !by.has(ui.person)) ui.person = '';
+  el.innerHTML = `<div class="seg" role="group" aria-label="담당">${[['mine', '내 사업', mine], ['other', '다른 담당', list.length - mine], ['all', '전체', list.length]].map(([k, n, c]) =>
+    `<button type="button" data-own="${k}" class="${ui.own === k ? 'on' : ''}" aria-pressed="${ui.own === k}">${n} ${c}</button>`).join('')}</div>
+    ${ui.own === 'other' && by.size ? `<label class="sel">담당자 <select id="personSel"><option value="">전체</option>${[...by].sort((a, b) => b[1] - a[1]).map(([n, c]) => `<option value="${esc(n)}"${ui.person === n ? ' selected' : ''}>${esc(mgrLabel(n))} ${c}</option>`).join('')}</select></label>` : ''}
+    <button type="button" class="btn sm ghost" data-crew title="문서등록대장의 발주·검수·변경계약 공문에서 최근 기안자를 찾아 담당자를 정합니다">공문으로 담당자 다시 찾기</button>`;
+}
+async function loadCrew() {
+  try { const r = await (await fetch('api/managers')).json(); crew = r.ready ? r : { ready: false, me: '', people: [] }; } catch (e) { /* 담당 구분 없이 쓴다 */ }
+}
+// 직접 고른 담당자는 건드리지 않는다. 노션에 없는 칸이라 수정 시각은 바꾸지 않는다
+async function assignCrew(manual) {
+  if (!crew.ready) return;
+  try {
+    const items = data.items.filter((x) => x.mgrBy !== 'user').map((x) => ({ id: x.id, name: x.name || x.title, school: x.school, parentId: x.parentId }));
+    const r = await fetch('api/managers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items }) });
+    if (!r.ok) throw new Error((await r.text()).trim());
+    const out = await r.json();
+    let n = 0; const moved = [];
+    for (const q of out.results || []) {
+      const x = byId.get(q.id);
+      if (!x || x.mgrBy === 'user' || !q.name) continue;
+      if (x.mgrBy === 'doc' && q.by === 'guess') continue; // 공문으로 확인된 담당자를 짐작으로 바꾸지 않는다
+      if (x.mgr !== q.name) { if (x.mgr || q.name !== crew.me) moved.push(`${x.title} → ${q.name}`); n++; }
+      else if (x.mgrWhy === q.why && x.mgrBy === q.by) continue;
+      x.mgr = q.name; x.mgrBy = q.by; x.mgrWhy = q.why;
+      saveQuiet();
+    }
+    if (n) render();
+    if (n && (manual || moved.length)) toast(`담당자 ${n}건을 공문으로 정했습니다${moved.length ? ` — ${moved.slice(0, 3).join(', ')}${moved.length > 3 ? ` 외 ${moved.length - 3}건` : ''}` : ''}`);
+    else if (manual) toast('바뀐 담당자가 없습니다');
+  } catch (e) { if (manual) toast('담당자를 찾지 못했습니다: ' + (e.message || e)); }
+}
+function mgrHtml(x) {
+  if (!crew.ready) return '';
+  const names = crew.people.map((p) => p.name);
+  if (x.mgr && !names.includes(x.mgr)) names.push(x.mgr);
+  const how = x.mgrBy === 'user' ? '직접 고름 — 공문이 새로 와도 바뀌지 않습니다' : x.mgr ? `${x.mgrBy === 'doc' ? '근거' : '짐작'}: ${x.mgrWhy || ''}` : '공문에서 찾지 못했습니다';
+  return `<label class="fld">담당자 <span class="hint">${esc(how)}</span><select data-mgr><option value="">자동(공문으로 찾기)</option>${names.map((n) => `<option value="${esc(n)}"${x.mgr === n ? ' selected' : ''}>${esc(mgrLabel(n))}${n === crew.me ? ' (나)' : ''}</option>`).join('')}</select></label>`;
+}
+function setMgr(x, v) {
+  if (v) { x.mgr = v; x.mgrBy = 'user'; x.mgrWhy = ''; } else { delete x.mgr; delete x.mgrBy; delete x.mgrWhy; }
+  saveQuiet(); render();
+  if (!v) assignCrew(true);
+}
 function textHit(x, q) {
   if (!q) return true;
-  const hay = [x.title, x.name, x.contractor, x.no, x.bizno, x.note, x.contact, x.category].join('\n').toLowerCase();
+  const hay = [x.title, x.name, x.contractor, x.no, x.bizno, x.note, x.contact, x.category, x.mgr].join('\n').toLowerCase();
   return q.split(/\s+/).filter(Boolean).every((t) => hay.includes(t));
 }
 function isLate(x) { return x.status === '진행' && x.endDate && x.endDate < todayStr(); }
 function isSoon(x) { if (x.status !== '진행' || !x.endDate) return false; const d = diffDays(x.endDate, todayStr()); return d >= 0 && d <= 30; }
 function matchSelf(x) {
-  if (!inSchool(x)) return false;
+  if (!inScope(x)) return false;
   if (ui.status !== '전체' && x.status !== ui.status) return false;
   if (ui.cat !== '전체' && x.category !== ui.cat) return false;
   if (ui.kpi === 'late' && !isLate(x)) return false;
@@ -191,8 +254,9 @@ function visibleTree() {
 function renderSide() {
   $$('.nav-item').forEach((b) => b.classList.toggle('on', b.dataset.view === ui.view));
   const counts = new Map();
-  for (const x of data.items) counts.set(x.school, (counts.get(x.school) || 0) + 1);
-  const list = [['__all', '전체', '#191C22', data.items.length]];
+  const shown = data.items.filter(ownHit);
+  for (const x of shown) counts.set(x.school, (counts.get(x.school) || 0) + 1);
+  const list = [['__all', '전체', '#191C22', shown.length]];
   for (const s of data.options.schools) if (counts.get(s) || !s.startsWith('*')) list.push([s, s, schoolColor(s)[0], counts.get(s) || 0]);
   for (const [s, c] of counts) if (!data.options.schools.includes(s)) list.push([s, s, '#7A808C', c]);
   $('#schoolNav').innerHTML = list.map(([key, nm, col, c]) =>
@@ -201,10 +265,11 @@ function renderSide() {
 
 // ---------- 렌더: 상단 · KPI · 필터 ----------
 function renderTop() {
-  const scope = data.items.filter(inSchool);
+  renderOwn();
+  const scope = data.items.filter(inScope);
   const tops = scope.filter(isTop);
   const sum = tops.reduce((a, x) => a + (x.amount || 0), 0);
-  $('#pageTitle').textContent = ui.school === '__all' ? '전체 사업' : ui.school;
+  $('#pageTitle').textContent = (ui.school === '__all' ? '전체 사업' : ui.school) + (crew.ready && ui.own === 'other' ? ' · 다른 담당' : '');
   $('#pageSub').textContent = `계약 ${scope.length}건 · 총괄 기준 ${korMoney(sum)}`;
 
   const act = tops.filter((x) => x.status === '진행');
@@ -274,7 +339,7 @@ function rowHtml(x, level, hasKids, open) {
   const sel = ui.sel === x.id ? ' is-sel' : '';
   const cp = (k) => cellText(x, k) ? `<button type="button" class="cp" data-cp="${k}" aria-label="${CP_LABEL[k]} 복사" title="${CP_LABEL[k]} 복사">${ICON.copy}</button>` : '';
   return `<tr class="row${level ? ' child' : ''}${sel}" data-id="${x.id}">
-    <td class="has-cp"><span class="t-title">${tog}<span class="tx">${hl(x.title || '(제목 없음)')}</span>${tag}${kidsN}</span>${cp('title')}</td>
+    <td class="has-cp"><span class="t-title">${tog}<span class="tx">${hl(x.title || '(제목 없음)')}</span>${tag}${kidsN}${crew.ready && !isMine(x) ? `<span class="tag mgr" title="${esc(x.mgrWhy || '')}">${esc(mgrLabel(x.mgr))}</span>` : ''}</span>${cp('title')}</td>
     <td>${x.category ? `<span class="pill tint" style="${tintVars(catColor(x.category))}">${esc(x.category)}</span>` : '<span class="muted">—</span>'}</td>
     <td><span class="pill st-${esc(x.status)}">${esc(x.status)}</span></td>
     <td class="ctr has-cp" title="${esc(x.contractor)}">${hl(shortContractor(x.contractor))}${cp('contractor')}</td>
@@ -804,6 +869,7 @@ function renderDetail() {
         <label class="fld">상태<select data-k="status">${opt(data.options.statuses, x.status)}</select></label>
         <label class="fld">차수<select data-k="phase">${opt(data.options.phases, x.phase)}</select></label>
       </div>
+      ${mgrHtml(x)}
       <label class="fld">상위계약 (장기계속 총차)
         <select data-k="parentId" ${ch.length ? 'disabled' : ''}><option value="">없음</option>${parents.map((p) => `<option value="${p.id}"${p.id === x.parentId ? ' selected' : ''}>${esc(p.title)}</option>`).join('')}</select>
         ${ch.length ? '<span class="hint">하위 차수가 있는 총괄 계약은 다른 계약 아래에 둘 수 없습니다.</span>' : ''}
@@ -1599,22 +1665,30 @@ function showG2B(out) {
       const f = g2bFields(u.fields);
       const keys = diffKeys(cur, f);
       const review = Array.isArray(u.review) ? u.review.filter(Boolean) : [];
-      return { id: u.id, cur, f, keys, review, url: u.url || '', name: u.name || '', no: u.no || '' };
+      return { id: u.id, cur, f, keys, review, url: u.url || '', name: u.name || '', no: u.no || '', verdict: u.verdict || null };
     })
-    .filter((u) => u.keys.length || u.review.length);
+    .filter((u) => u.keys.length || u.review.length || u.verdict);
+  // 대장 금액이 맞다고 확인됐고 바꿀 칸도 없는 것은 따로 접어 둔다
+  const settled = (u) => u.verdict && u.verdict.state === 'app' && !u.keys.length;
+  ups.sort((a, b) => (settled(a) ? 1 : 0) - (settled(b) ? 1 : 0) || (isMine(a.cur) ? 0 : 1) - (isMine(b.cur) ? 0 : 1));
+  const okN = ups.filter(settled).length;
   const related = Array.isArray(out.related) ? out.related : [];
   const failed = Array.isArray(out.failed) ? out.failed.filter(Boolean) : [];
   const calls = Number(out.calls) || 0;
   const contracts = Number(out.contracts) || 0;
 
   const groups = new Map();
+  // 담당자별로 묶는다(내 것 먼저). 담당자 자료가 없으면 학교별
+  const byMgr = crew.ready && related.some((r) => r && r.manager);
   related.forEach((r, idx) => {
-    const sc = (r && r.school) || '*미지정';
+    const sc = byMgr ? (r.manager || '담당자 모름') : (r && r.school) || '*미지정';
     if (!groups.has(sc)) groups.set(sc, []);
     groups.get(sc).push({ r, idx });
   });
   const order = data.options.schools || [];
+  const mineRel = byMgr ? (groups.get(crew.me) || []).length : 0;
   const schoolKeys = [...groups.keys()].sort((a, b) => {
+    if (byMgr) return (a === crew.me ? 0 : a === '담당자 모름' ? 1 : 2) - (b === crew.me ? 0 : b === '담당자 모름' ? 1 : 2) || jobOf(a).localeCompare(jobOf(b), 'ko') || a.localeCompare(b, 'ko');
     const ia = order.indexOf(a), ib = order.indexOf(b);
     return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.localeCompare(b, 'ko');
   });
@@ -1623,7 +1697,7 @@ function showG2B(out) {
   const urlBtn = (u, extra) => (u ? `<button type="button" class="btn sm ghost"${extra || ''} data-g2burl="${esc(u)}">${ICON.link}나라장터에서 보기</button>` : '');
   const hasSelectable = ups.some((u) => u.keys.length) || related.length > 0;
   const summary = ups.length || related.length
-    ? `나라장터에서 ${fmt(contracts)}건을 조회했습니다(호출 ${fmt(calls)}회) · 갱신 후보 ${ups.length}건 · 내 학교의 다른 계약 ${related.length}건 — 적용할 항목만 체크해 두세요.`
+    ? `나라장터에서 ${fmt(contracts)}건을 조회했습니다(호출 ${fmt(calls)}회) · 갱신 후보 ${ups.length - okN}건${okN ? ` · 금액 차이 이유 확인됨 ${okN}건(고칠 것 없음)` : ''} · 대장에 없는 계약 ${related.length}건${byMgr ? `(내 담당 ${mineRel}건)` : ''}`
     : `나라장터에서 ${fmt(contracts)}건을 조회했습니다(호출 ${fmt(calls)}회) — 바뀐 내용이나 대장에 없는 계약이 없습니다.`;
 
   modal(`<div class="m-head"><h2 id="modalTitle">나라장터 확인 결과</h2><button type="button" class="icon-btn" data-m="cancel" aria-label="닫기">${ICON.x}</button></div>
@@ -1631,30 +1705,33 @@ function showG2B(out) {
       <p class="muted" style="margin:0">${esc(summary)}</p>
       ${failed.length ? `<div class="ai-banner"><strong>받지 못한 구간이 있어 결과가 완전하지 않습니다</strong><ul>${failed.map((m) => `<li>${esc(m)}</li>`).join('')}</ul></div>` : ''}
       ${ups.length ? ups.map((u, i) => {
+        const vd = u.verdict, vn = { app: '대장이 맞음', g2b: '나라장터가 맞음', check: '확인 필요' };
+        const first = settled(u) && (i === 0 || !settled(ups[i - 1]));
+        const verdict = vd ? `<div class="vd vd-${esc(vd.state)}"><span class="pill">${vn[vd.state] || ''}</span><span>${esc(vd.text)}</span>${(vd.why || []).length ? `<ul>${vd.why.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}</div>` : '';
         const sub = [u.cur.school, u.no, u.name].filter(Boolean).join(' · ');
-        return `<section class="bgrp">
+        return `${first ? `<details class="g-adv"><summary>금액 차이 이유 확인됨 — 고칠 것 없음 (${okN}건)</summary>` : ''}<section class="bgrp">
           <div class="bhead" style="flex-wrap:wrap">
             <b>${esc(u.cur.title || u.cur.name)}</b>
-            <span class="h-src">기존 계약 갱신</span>
+            ${settled(u) ? '' : '<span class="h-src">기존 계약 갱신</span>'}${isMine(u.cur) ? '' : `<span class="h-src">${esc(mgrLabel(u.cur.mgr))}</span>`}
             ${u.cur.status === '완료' ? '<span class="pill st-완료">완료</span>' : ''}
             ${urlBtn(u.url, ' style="margin-left:auto"')}
           </div>
           ${sub ? `<div class="muted bfiles">${esc(sub)}</div>` : ''}
-          ${rv(u.review)}
-          ${u.keys.length ? (u.cur.status === '완료' ? '<div class="muted" style="font-size:12px">완료된 계약이라 기본 해제했습니다. 반영할 칸만 체크하세요.</div>' : '') + diffRows(u.cur, u.f, u.keys, i + ':') : '<p class="muted" style="margin:0">자동으로 바꿀 칸은 없습니다</p>'}
-        </section>`;
+          ${rv(u.review)}${verdict}
+          ${u.keys.length ? (u.cur.status === '완료' ? '<div class="muted" style="font-size:12px">완료된 계약이라 기본 해제했습니다. 반영할 칸만 체크하세요.</div>' : '') + diffRows(u.cur, u.f, u.keys, i + ':') : (vd ? '' : '<p class="muted" style="margin:0">자동으로 바꿀 칸은 없습니다</p>')}
+        </section>${settled(u) && i === ups.length - 1 ? '</details>' : ''}`;
       }).join('') : (related.length ? '<p class="muted" style="margin:0">대장에 있는 계약 중 바뀐 내용이 없습니다.</p>' : '')}
       ${related.length ? `<details class="g-adv">
-        <summary>내 학교의 다른 계약(대장에 없음) (${related.length}건)</summary>
-        <div class="se-warn">전기·통신·소방 등 다른 담당 계약도 섞여 있습니다. 내 계약만 고르세요.</div>
+        <summary>대장에 없는 계약 (${related.length}건${byMgr ? ` · 내 담당 ${mineRel}건` : ''})</summary>
+        <div class="se-warn">${byMgr ? '공문 기안자를 기준으로 담당자별로 묶었습니다. 다른 담당 계약을 추가하면 \'다른 담당\'에 따로 보이고 구글 캘린더에는 넣지 않습니다.' : '전기·통신·소방 등 다른 담당 계약도 섞여 있습니다. 내 계약만 고르세요.'}</div>
         ${schoolKeys.map((sc) => {
           const list = groups.get(sc);
           return `<section class="bgrp">
-            <div class="bhead"><b>${esc(sc)}</b><span class="muted" style="font-size:12px">${list.length}건</span></div>
+            <div class="bhead"><b>${esc(byMgr && sc !== '담당자 모름' ? mgrLabel(sc) + (sc === crew.me ? ' (나)' : '') : sc)}</b><span class="muted" style="font-size:12px">${list.length}건</span></div>
             ${list.map(({ r, idx }) => {
               const firstCtr = (r.contractor || '').split('\n').map((s) => s.trim()).filter(Boolean)[0] || '';
               const amt = Number(r.amount) ? fmt(Number(r.amount)) + '원' : '';
-              const meta = [firstCtr, amt, r.contractDate ? `체결 ${r.contractDate}` : '', r.method].filter(Boolean).join(' · ');
+              const meta = [byMgr ? r.school : '', byMgr && r.by === 'guess' ? '담당자 짐작' : '', firstCtr, amt, r.contractDate ? `체결 ${r.contractDate}` : '', r.method].filter(Boolean).join(' · ');
               return `<div style="display:flex;align-items:flex-start;gap:8px;padding-top:8px;border-top:1px solid var(--line2)">
                 <label style="display:flex;align-items:flex-start;gap:8px;flex:1;min-width:0;cursor:pointer">
                   <input type="checkbox" data-g2brel="${idx}" style="width:16px;height:16px;accent-color:var(--accent);margin:2px 0 0;flex:none">
@@ -1713,6 +1790,8 @@ function showG2B(out) {
           startDate: r.startDate || '',
           endDate: r.endDate || '',
         });
+        if (r.manager) { it.mgr = r.manager; it.mgrBy = r.by || 'doc'; it.mgrWhy = r.why || ''; }
+        if (crew.ready && !isMine(it)) it.gcal = { on: false };
         touch(it);
         data.items.push(it);
       });
@@ -2048,12 +2127,13 @@ if (darkMQ) darkMQ.addEventListener('change', () => { if (themeMode() === 'syste
 
 // ---------- 환경설정 기억 ----------
 function savePrefs() {
-  try { localStorage.setItem('dm-prefs', JSON.stringify({ view: ui.view, school: ui.school, expandAll: ui.expandAll, activeOnly: ui.activeOnly, expanded: [...ui.expanded], colW: ui.colW, collapsed: [...ui.collapsed], calSide: ui.calSide, calShowContracts: ui.calShowContracts })); } catch (e) { /* 무시 */ }
+  try { localStorage.setItem('dm-prefs', JSON.stringify({ own: ui.own, view: ui.view, school: ui.school, expandAll: ui.expandAll, activeOnly: ui.activeOnly, expanded: [...ui.expanded], colW: ui.colW, collapsed: [...ui.collapsed], calSide: ui.calSide, calShowContracts: ui.calShowContracts })); } catch (e) { /* 무시 */ }
 }
 function loadPrefs() {
   try {
     const p = JSON.parse(localStorage.getItem('dm-prefs') || '{}');
     if (p.view === 'list' || p.view === 'calendar') ui.view = p.view; // 기간 타임라인은 없앰 if (p.school) ui.school = p.school;
+    if (['mine', 'other', 'all'].includes(p.own)) ui.own = p.own;
     ui.expandAll = !!p.expandAll; if (p.activeOnly === false) ui.activeOnly = false;
     if (Array.isArray(p.expanded)) ui.expanded = new Set(p.expanded);
     if (p.colW && typeof p.colW === 'object') ui.colW = p.colW;
@@ -2080,6 +2160,8 @@ function bind() {
     const t = e.target;
     const v = t.closest('[data-view]'); if (v) { ui.view = v.dataset.view; render(); return; }
     const s = t.closest('[data-school]'); if (s) { ui.school = s.dataset.school; ui.kpi = null; render(); return; }
+    const ow = t.closest('[data-own]'); if (ow) { ui.own = ow.dataset.own; ui.person = ''; render(); return; }
+    if (t.closest('[data-crew]')) { assignCrew(true); return; }
     const st = t.closest('[data-status]'); if (st) { ui.status = st.dataset.status; render(); return; }
     const k = t.closest('[data-kpi]'); if (k) { ui.kpi = ui.kpi === k.dataset.kpi ? null : k.dataset.kpi; if (ui.kpi) ui.status = '전체'; render(); return; }
     const so = t.closest('[data-sort]');
@@ -2153,7 +2235,8 @@ function bind() {
   $('#detail').addEventListener('focusin', noteFieldStart);
   document.addEventListener('change', (e) => {
     const t = e.target;
-    if (t.matches('[data-calvis]')) toggleCalVis(t.dataset.calvis, t.checked);
+    if (t.id === 'personSel') { ui.person = t.value; render(); }
+    else if (t.matches('[data-calvis]')) toggleCalVis(t.dataset.calvis, t.checked);
     else if (t.matches('[data-calshowc]')) { ui.calShowContracts = t.checked; savePrefs(); renderCalendar(); }
     else if (t.id === 'ceAll') { $('#ceStime').hidden = t.checked; $('#ceEtime').hidden = t.checked; }
   });
@@ -2199,6 +2282,7 @@ function bind() {
       if (x && files.length) uploadDocs(x, files);
       return;
     }
+    if (e.target.matches('[data-mgr]')) { const x = byId.get(ui.sel); if (x) setMgr(x, e.target.value); return; }
     if (e.target.matches('[data-gcal]')) {
       const x = byId.get(ui.sel); if (!x) return;
       x.gcal = Object.assign({}, x.gcal, { on: e.target.checked });
@@ -2270,6 +2354,7 @@ async function init() {
     setSaveState('데이터를 불러오지 못했습니다', true);
     return;
   }
+  await loadCrew();
   reindex();
   if (ui.school !== '__all' && !data.items.some((x) => x.school === ui.school) && !data.options.schools.includes(ui.school)) ui.school = '__all';
   setSaveState('자동 저장 켜짐');
@@ -2279,6 +2364,8 @@ async function init() {
   gcalSchedule(4000);
   if (cfg.autoSync && cfg.hasNotionToken) setTimeout(() => syncNow(true), 1500);
   setInterval(renderSync, 60000);
+  setTimeout(() => assignCrew(false), 6000); // 노션 동기화가 끝난 뒤
+  setInterval(() => assignCrew(false), 3 * 3600000);
   fetch('api/ping');
 }
 init();

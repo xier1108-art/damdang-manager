@@ -38,7 +38,7 @@ const STATUS_ORDER = { '진행': 0, '중지': 1, '완료': 2 };
 
 let data = null;
 const ui = {
-  own: 'mine', person: '', view: 'list', school: '__all', status: '전체', cat: '전체', q: '', kpi: null,
+  own: 'mine', person: '', view: 'list', school: '__all', status: '진행', cat: '전체', q: '', kpi: null,
   expandAll: false, expanded: new Set(), sel: null, sort: { key: null, dir: 1 }, activeOnly: true,
   colW: {}, calMonth: null, calMore: null, collapsed: new Set(), calSide: true, calShowContracts: true, calEdit: null,
 };
@@ -230,7 +230,7 @@ function visibleTree() {
     const selfHit = matchSelf(t);
     const hitKids = ch.filter(matchSelf);
     if (!selfHit && !hitKids.length) continue;
-    const open = ui.expandAll || ui.expanded.has(t.id) || (!selfHit && hitKids.length > 0) || (filtering() && hitKids.length > 0);
+    const open = ui.expandAll || ui.expanded.has(t.id) || (!selfHit && hitKids.length > 0) || ((ui.cat !== '전체' || ui.q.trim() || ui.kpi) && hitKids.length > 0); // 상태만 골랐을 때는 차수를 접어 둔다
     const showKids = filtering() ? (selfHit && !hitKids.length ? [] : hitKids) : ch;
     const g = ui.school === '__all' ? t.school : '_';
     if (!groups.has(g)) groups.set(g, []);
@@ -1727,7 +1727,7 @@ function showG2B(out) {
         ${schoolKeys.map((sc) => {
           const list = groups.get(sc);
           return `<section class="bgrp">
-            <div class="bhead"><b>${esc(byMgr && sc !== '담당자 모름' ? mgrLabel(sc) + (sc === crew.me ? ' (나)' : '') : sc)}</b><span class="muted" style="font-size:12px">${list.length}건</span></div>
+            <label class="bhead" style="cursor:pointer"><input type="checkbox" data-g2ball aria-label="이 묶음 전체 선택" style="width:16px;height:16px;accent-color:var(--accent);margin:0;flex:none"><b>${esc(byMgr && sc !== '담당자 모름' ? mgrLabel(sc) + (sc === crew.me ? ' (나)' : '') : sc)}</b><span class="muted" style="font-size:12px" data-g2bcnt>${list.length}건</span></label>
             ${list.map(({ r, idx }) => {
               const firstCtr = (r.contractor || '').split('\n').map((s) => s.trim()).filter(Boolean)[0] || '';
               const amt = Number(r.amount) ? fmt(Number(r.amount)) + '원' + (r.fee ? ` (물품 ${fmt(r.goods)} + ${r.feeEst ? '예상 ' : ''}수수료 ${fmt(r.fee)})` : '') : '';
@@ -1813,6 +1813,17 @@ function showG2B(out) {
       $$(`[data-dk^="${i}:"]`, body).forEach((c) => { c.checked = false; });
     }
   });
+  // 담당자(또는 학교) 묶음 전체 선택
+  body.addEventListener('change', (e) => {
+    const g = e.target.closest('.bgrp'), all = g && $('[data-g2ball]', g);
+    if (!all) return;
+    const list = $$('[data-g2brel]', g);
+    if (e.target === all) list.forEach((c) => { c.checked = all.checked; });
+    const n = list.filter((c) => c.checked).length;
+    all.checked = n === list.length; all.indeterminate = n > 0 && n < list.length;
+    $('[data-g2bcnt]', g).textContent = n ? `${list.length}건 중 ${n}건 선택` : `${list.length}건`;
+  });
+  assignCrew(false); // 대장에 있는 계약의 담당자도 최근 공문으로 다시 맞춘다
   body.addEventListener('click', (e) => {
     const b = e.target.closest('[data-g2burl]');
     if (!b) return;

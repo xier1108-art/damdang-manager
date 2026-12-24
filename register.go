@@ -78,6 +78,7 @@ type register struct {
 	docs []*regDoc // 최근 것부터
 	mu   sync.Mutex
 	text map[string]string
+	done *register // 준공·검수 공문만(done.go)
 }
 
 var (

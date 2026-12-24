@@ -1665,7 +1665,7 @@ function showG2B(out) {
       const f = g2bFields(u.fields);
       const keys = diffKeys(cur, f);
       const review = Array.isArray(u.review) ? u.review.filter(Boolean) : [];
-      return { id: u.id, cur, f, keys, review, url: u.url || '', name: u.name || '', no: u.no || '', verdict: u.verdict || null, noteAdd: u.noteAdd || '' };
+      return { id: u.id, cur, f, keys, review, url: u.url || '', name: u.name || '', no: u.no || '', verdict: u.verdict || null, noteAdd: u.noteAdd || '', done: u.done || null };
     })
     .filter((u) => u.keys.length || u.review.length || u.verdict);
   // 대장 금액이 맞다고 확인됐고 바꿀 칸도 없는 것은 따로 접어 둔다
@@ -1732,7 +1732,7 @@ function showG2B(out) {
               const firstCtr = (r.contractor || '').split('\n').map((s) => s.trim()).filter(Boolean)[0] || '';
               const amt = Number(r.amount) ? fmt(Number(r.amount)) + '원' + (r.fee ? ` (물품 ${fmt(r.goods)} + ${r.feeEst ? '예상 ' : ''}수수료 ${fmt(r.fee)})` : '') : '';
               const meta = [byMgr ? r.school : '', byMgr && r.by === 'guess' ? '담당자 짐작' : '', firstCtr, amt, r.contractDate ? `체결 ${r.contractDate}` : '', r.method].filter(Boolean).join(' · ');
-              return `<div style="display:flex;align-items:flex-start;gap:8px;padding-top:8px;border-top:1px solid var(--line2)">
+              return `<div style="display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px;padding-top:8px;border-top:1px solid var(--line2)">
                 <label style="display:flex;align-items:flex-start;gap:8px;flex:1;min-width:0;cursor:pointer">
                   <input type="checkbox" data-g2brel="${idx}" style="width:16px;height:16px;accent-color:var(--accent);margin:2px 0 0;flex:none">
                   <span style="display:flex;flex-direction:column;gap:2px;min-width:0">
@@ -1744,6 +1744,7 @@ function showG2B(out) {
                   </span>
                 </label>
                 ${urlBtn(r.url, ' style="flex:none"')}
+                ${r.done ? `<label class="check" style="width:100%;padding-left:24px;font-size:12px" title="${esc(r.done.text)}"><input type="checkbox" data-g2bdone="${idx}" checked><span class="pill st-완료">완료</span>로 추가 — 준공·검수 공문 ${esc(r.done.doc)}${r.done.date ? ` (${esc(r.done.date)})` : ''}</label>` : ''}
               </div>`;
             }).join('')}
           </section>`;
@@ -1759,14 +1760,17 @@ function showG2B(out) {
     const sel = $$('[data-dk]', body).filter((c) => c.checked).map((c) => c.dataset.dk);
     const add = $$('[data-g2brel]', body).filter((c) => c.checked).map((c) => related[Number(c.dataset.g2brel)]).filter(Boolean);
     if (!sel.length && !add.length) { toast('적용할 항목을 선택해 주세요'); return; }
+    const fin = new Set($$('[data-g2bdone]', body).filter((c) => c.checked).map((c) => related[Number(c.dataset.g2bdone)]));
     let updN = 0;
     ups.forEach((u, i) => {
       const pre = i + ':';
       const ks = sel.filter((k) => k.startsWith(pre)).map((k) => k.slice(pre.length));
       const cur = byId.get(u.id); // 창이 열린 동안 노션 동기화로 바뀌었을 수 있어 다시 찾는다
       if (ks.length && cur) {
-        if (u.noteAdd && ks.includes('amount')) { // 금액과 수수료 메모는 같이 바뀌어야 다음 대조가 맞는다
-          u.f.note = [cur.note, u.noteAdd].filter(Boolean).join('\n');
+        // 금액과 수수료 메모는 같이 바뀌어야 다음 대조가 맞는다. 완료는 근거 공문을 남긴다
+        const memo = [ks.includes('amount') && u.noteAdd, ks.includes('status') && u.done && u.done.note].filter(Boolean);
+        if (memo.length) {
+          u.f.note = [ks.includes('note') ? u.f.note : cur.note, ...memo].filter(Boolean).join('\n');
           if (!ks.includes('note')) ks.push('note');
         }
         applyDiff(cur, u.f, ks, [], false, '나라장터로 갱신');
@@ -1782,7 +1786,8 @@ function showG2B(out) {
           school: sc,
           category: g2bCategory(r),
           phase: g2bPhase(r),
-          note: r.feeNote || '',
+          note: [r.feeNote, fin.has(r) && r.done.note].filter(Boolean).join('\n'),
+          ...(fin.has(r) ? { status: '완료' } : {}),
           title: r.name || '',
           name: r.name || '',
           no: r.no || '',

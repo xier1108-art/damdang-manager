@@ -48,6 +48,7 @@ type g2bItem struct {
 	EndDate      string  `json:"endDate"`
 	Note         string  `json:"note"`
 	ParentID     *string `json:"parentId"`
+	Status       string  `json:"status"`
 }
 
 // 나라장터 한 건(최종 차수)
@@ -70,31 +71,33 @@ type g2bUpdate struct {
 	Diff    *g2bDiff       `json:"diff,omitempty"` // 관급 물품대금이 다를 때
 	Verdict *g2bVerdict    `json:"verdict,omitempty"`
 	NoteAdd string         `json:"noteAdd,omitempty"` // 금액을 적용할 때 메모에 덧붙일 줄
+	Done    *doneInfo      `json:"done,omitempty"`    // 준공·검수 공문이 있어 완료로 제안할 때
 
 	feeGoods int64 // 수수료를 채우거나 확정해야 하는 관급: 나라장터 물품대금
 }
 
 type g2bRelated struct {
-	Key          string `json:"key"`
-	Kind         string `json:"kind"`
-	School       string `json:"school"`
-	Name         string `json:"name"`
-	No           string `json:"no"`
-	Contractor   string `json:"contractor"`
-	Amount       int64  `json:"amount"` // 관급자재는 수수료 포함
-	Goods        int64  `json:"goods"`
-	Fee          int64  `json:"fee"`
-	FeeEst       bool   `json:"feeEst"`
-	FeeNote      string `json:"feeNote"`
-	ContractDate string `json:"contractDate"`
-	StartDate    string `json:"startDate"`
-	EndDate      string `json:"endDate"`
-	Method       string `json:"method"`
-	URL          string `json:"url"`
-	Manager      string `json:"manager"`
-	Job          string `json:"job"`
-	By           string `json:"by"`
-	Why          string `json:"why"`
+	Key          string    `json:"key"`
+	Kind         string    `json:"kind"`
+	School       string    `json:"school"`
+	Name         string    `json:"name"`
+	No           string    `json:"no"`
+	Contractor   string    `json:"contractor"`
+	Amount       int64     `json:"amount"` // 관급자재는 수수료 포함
+	Goods        int64     `json:"goods"`
+	Fee          int64     `json:"fee"`
+	FeeEst       bool      `json:"feeEst"`
+	FeeNote      string    `json:"feeNote"`
+	Done         *doneInfo `json:"done,omitempty"`
+	ContractDate string    `json:"contractDate"`
+	StartDate    string    `json:"startDate"`
+	EndDate      string    `json:"endDate"`
+	Method       string    `json:"method"`
+	URL          string    `json:"url"`
+	Manager      string    `json:"manager"`
+	Job          string    `json:"job"`
+	By           string    `json:"by"`
+	Why          string    `json:"why"`
 }
 
 // ---------- 받기 ----------
@@ -796,8 +799,30 @@ func reviewG2B(ctx context.Context, key string, items []g2bItem, ups []g2bUpdate
 		}
 		u.Review = keep
 	}
+	at := map[string]int{}
+	for i, u := range ups {
+		at[u.ID] = i
+	}
+	for _, x := range items { // 진행 중인데 준공·검수 공문이 있는 계약
+		if x.Status != "진행" {
+			continue
+		}
+		amt := g2bInt(x.Amount)
+		d := findDone(reg, x.Name, x.Phase, x.School, amt, amt-feeOf(x.Note))
+		if d == nil {
+			continue
+		}
+		i, ok := at[x.ID]
+		if !ok {
+			i = len(ups)
+			ups = append(ups, g2bUpdate{ID: x.ID, Name: x.Name, No: x.No, Fields: map[string]any{}, Review: []string{}})
+		}
+		ups[i].Fields["status"], ups[i].Done = "완료", d
+		ups[i].Review = append(ups[i].Review, "준공·검수 공문이 있습니다: "+d.Doc+" "+d.Text)
+	}
 	for i := range rel {
 		r := &rel[i]
+		r.Done = findDone(reg, r.Name, g2bNth(r.Name), r.School, r.Amount)
 		if r.Kind == "관급자재" && r.Amount > 0 {
 			base, _, _ := strings.Cut(r.No, "-")
 			f := findFee(reg, r.Name, r.School, base, r.Amount)

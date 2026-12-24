@@ -69,6 +69,9 @@ type g2bUpdate struct {
 	No      string         `json:"no"`
 	Diff    *g2bDiff       `json:"diff,omitempty"` // 관급 물품대금이 다를 때
 	Verdict *g2bVerdict    `json:"verdict,omitempty"`
+	NoteAdd string         `json:"noteAdd,omitempty"` // 금액을 적용할 때 메모에 덧붙일 줄
+
+	feeGoods int64 // 수수료를 채우거나 확정해야 하는 관급: 나라장터 물품대금
 }
 
 type g2bRelated struct {
@@ -78,7 +81,11 @@ type g2bRelated struct {
 	Name         string `json:"name"`
 	No           string `json:"no"`
 	Contractor   string `json:"contractor"`
-	Amount       int64  `json:"amount"`
+	Amount       int64  `json:"amount"` // 관급자재는 수수료 포함
+	Goods        int64  `json:"goods"`
+	Fee          int64  `json:"fee"`
+	FeeEst       bool   `json:"feeEst"`
+	FeeNote      string `json:"feeNote"`
 	ContractDate string `json:"contractDate"`
 	StartDate    string `json:"startDate"`
 	EndDate      string `json:"endDate"`
@@ -562,6 +569,9 @@ func matchG2B(items []g2bItem, contracts, dlvrs []g2bRow, schools []string) ([]g
 		amt := g2bInt(x.Amount)
 		if shop {
 			set("endDate", x.EndDate, r.End)
+			if amt > 0 && (feeOf(x.Note) == 0 || feeIsEst(x.Note)) {
+				u.feeGoods = r.Amount
+			}
 			if goods := amt - feeOf(x.Note); goods != r.Amount {
 				u.Review = append(u.Review, fmt.Sprintf("물품대금이 다릅니다: 앱 %s원(수수료 제외) / 나라장터 %s원 — 수수료 확인 후 직접 고치세요", won(goods), won(r.Amount)))
 				u.Diff = &g2bDiff{App: goods, G2B: r.Amount, no: r.Base, ord: r.Ord}
@@ -578,7 +588,7 @@ func matchG2B(items []g2bItem, contracts, dlvrs []g2bRow, schools []string) ([]g
 			set("endDate", x.EndDate, end)
 		}
 		if guessed != "" && (len(u.Fields) > 0 || len(u.Review) > 0) {
-			u.Review = append(u.Review, "계약번호가 없어 "+guessed+"으로 맞췄습니다")
+			u.Review = append(u.Review, "계약번호가 없어 "+guessed+" 기준으로 맞췄습니다")
 		}
 	}
 	for _, x := range items { // 총괄: 최근 차수 계약의 총계약금액
@@ -595,7 +605,7 @@ func matchG2B(items []g2bItem, contracts, dlvrs []g2bRow, schools []string) ([]g
 	}
 	updates := []g2bUpdate{}
 	for _, id := range order {
-		if u := index[id]; len(u.Fields) > 0 || len(u.Review) > 0 {
+		if u := index[id]; len(u.Fields) > 0 || len(u.Review) > 0 || u.feeGoods > 0 {
 			updates = append(updates, *u)
 		}
 	}
@@ -627,6 +637,18 @@ func findG2B(x g2bItem, byID map[string]g2bItem, no string, pool []g2bRow, shop 
 		biz[strings.ReplaceAll(b, "-", "")] = true
 	}
 	var hit, named []g2bRow
+	if shop { // 공동구매는 계약자(조합)와 대장의 업체가 달라 메모의 납품요구번호나 이름·금액으로 찾는다
+		for _, r := range pool {
+			if !appNo[r.Base] && strings.Contains(x.Note, r.Base) {
+				return r, "메모의 납품요구번호", true
+			}
+		}
+		for _, r := range pool {
+			if !appNo[r.Base] && r.Amount > 0 && r.Amount == g2bInt(x.Amount)-feeOf(x.Note) && shopNorm(r.Name) == shopNorm(x.Name) {
+				return r, "납품요구명·물품대금", true
+			}
+		}
+	}
 	for _, r := range pool {
 		if appNo[r.Base] { // 이미 다른 항목의 번호
 			continue
@@ -730,7 +752,7 @@ func handleG2BCheck(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ups, rel := matchG2B(in.Items, contracts, dlvrs, in.Schools)
-	reviewG2B(r.Context(), s.G2BKey, in.Items, ups, rel)
+	ups = reviewG2B(r.Context(), s.G2BKey, in.Items, ups, rel)
 	if res.failed == nil {
 		res.failed = []string{}
 	}
@@ -738,14 +760,11 @@ func handleG2BCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 // 문서등록대장이 있으면 대금 차이의 이유와 새 계약의 담당자를 붙인다. 없으면 원래 결과 그대로
-func reviewG2B(ctx context.Context, key string, items []g2bItem, ups []g2bUpdate, rel []g2bRelated) {
+func reviewG2B(ctx context.Context, key string, items []g2bItem, ups []g2bUpdate, rel []g2bRelated) []g2bUpdate {
+	var reg *register
 	p, err := loadPeople()
-	if err != nil {
-		return
-	}
-	reg, err := loadRegister(p.DocsRoot)
-	if err != nil {
-		return
+	if err == nil {
+		reg, _ = loadRegister(p.DocsRoot)
 	}
 	byID := map[string]g2bItem{}
 	for _, x := range items {
@@ -753,15 +772,21 @@ func reviewG2B(ctx context.Context, key string, items []g2bItem, ups []g2bUpdate
 	}
 	for i := range ups {
 		u := &ups[i]
-		if u.Diff == nil {
+		x := byID[u.ID]
+		base, _, _ := strings.Cut(u.No, "-")
+		if u.feeGoods > 0 {
+			fillFee(u, x, findFee(reg, x.Name, x.School, base, u.feeGoods))
+		}
+		if u.Diff == nil || reg == nil {
 			continue
 		}
-		v, total := explainDiff(reg, byID[u.ID], *u.Diff, func() dlvrItems {
+		v, total := explainDiff(reg, x, *u.Diff, func() dlvrItems {
 			return fetchDlvrItems(ctx, httpClient(20*time.Second), key, u.Diff.no)
 		})
 		u.Verdict = &v
 		if total > 0 {
 			u.Fields["amount"] = total
+			u.NoteAdd = fmt.Sprintf("[나라장터 %s] 금액 %s → %s · 품대 %s→%s / 수수료 %s→%s", time.Now().Format("2006.01.02"), won(g2bInt(x.Amount)), won(total), won(u.Diff.App), won(u.Diff.G2B), won(feeOf(x.Note)), won(total-u.Diff.G2B))
 		}
 		keep := []string{}
 		for _, t := range u.Review { // 판정이 대신한다
@@ -772,7 +797,22 @@ func reviewG2B(ctx context.Context, key string, items []g2bItem, ups []g2bUpdate
 		u.Review = keep
 	}
 	for i := range rel {
-		m := p.assign(reg, rel[i].Name, rel[i].School)
-		rel[i].Manager, rel[i].Job, rel[i].By, rel[i].Why = m.Name, m.Job, m.By, m.Why
+		r := &rel[i]
+		if r.Kind == "관급자재" && r.Amount > 0 {
+			base, _, _ := strings.Cut(r.No, "-")
+			f := findFee(reg, r.Name, r.School, base, r.Amount)
+			r.Goods, r.Fee, r.FeeEst, r.FeeNote, r.Amount = f.Goods, f.Fee, f.Est, f.note(), f.Goods+f.Fee
+		}
+		if reg != nil {
+			m := p.assign(reg, r.Name, r.School)
+			r.Manager, r.Job, r.By, r.Why = m.Name, m.Job, m.By, m.Why
+		}
 	}
+	out := []g2bUpdate{}
+	for _, u := range ups {
+		if len(u.Fields) > 0 || len(u.Review) > 0 || u.Verdict != nil {
+			out = append(out, u)
+		}
+	}
+	return out
 }
